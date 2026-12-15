@@ -39,6 +39,7 @@ def prepare(source, out, host, key):
     replace(cpp, '#define TAG "sensecap_watcher"', '''#define TAG "sensecap_watcher"
 extern void watcherStart();
 extern void watcherPage(int);
+extern void watcherToggle();
 extern void watcherTouchStart();
 extern bool watcherRotate(bool);
 extern bool watcherPress(bool);''')
@@ -50,7 +51,7 @@ extern bool watcherPress(bool);''')
         triple.multiple_clicks.clicks = 3;
         iot_button_register_cb(btns, BUTTON_MULTIPLE_CLICK, &triple, [](void*, void* arg) {
             static_cast<SensecapWatcher*>(arg)->power_save_timer_->WakeUp();
-            watcherPage(1);
+            watcherToggle();
         }, this);
         iot_button_register_cb(btns, BUTTON_DOUBLE_CLICK, nullptr, [](void*, void* arg) {
             static_cast<SensecapWatcher*>(arg)->power_save_timer_->WakeUp();

@@ -27,9 +27,12 @@ struct Frame {
 };
 static_assert(sizeof(Frame) == 321);
 QueueHandle_t outgoing;
-std::atomic<bool> online{false}, failed{false}, recording{false};
-std::atomic<int> page{0};
+std::atomic<bool> online{false}, failed{false}, recording{false}, yielded{false};
+std::atomic<int> page{1};
 std::atomic<uint32_t> deadline{0};
+// 唤醒后默认停在电脑应用页，滚轮立即可用；小智页仍保留原生音量。
+constexpr int kHomePage = 1;
+constexpr const char* kPageNames[] = {"小智", "电脑应用", "语音输入", "小 E"};
 uint32_t millisNow() { return esp_timer_get_time() / 1000; }
 bool idle() { return Application::GetInstance().GetDeviceState() == kDeviceStateIdle; }
 void notify(const std::string& text) {
@@ -104,12 +107,29 @@ struct Channel {
         failed = false;
         ESP_LOGI("pd_link", "authenticated");
         online = true;
+        yielded = false;
+        page = kHomePage;
+        deadline = millisNow() + 15000;
+        if (idle()) notify(kPageNames[kHomePage]);
         uint32_t ping = millisNow(), last = ping;
         while (!failed && millisNow() - last < 5000) {
-            if (page && (!idle() || (int32_t)(millisNow() - deadline.load()) >= 0)) {
+            if (page && !idle()) {
+                // 小智自己在说话或收音，先把滚轮和按键还给它，空闲后再回到电脑应用页。
                 recording = false;
+                yielded = true;
                 page = 0;
                 enqueue(4);
+            } else if (yielded && idle()) {
+                yielded = false;
+                page = kHomePage;
+                deadline = millisNow() + 15000;
+                notify(kPageNames[kHomePage]);
+            } else if (page >= 2 && (int32_t)(millisNow() - deadline.load()) >= 0) {
+                // 只有语音输入和小 E 会超时回首页，电脑应用页常驻。
+                recording = false;
+                page = kHomePage;
+                deadline = millisNow() + 15000;
+                notify(kPageNames[kHomePage]);
             }
             Frame frame{};
             if (xQueueReceive(outgoing, &frame, pdMS_TO_TICKS(10)) && !writeFrame(frame)) break;
@@ -128,7 +148,8 @@ struct Channel {
         ESP_LOGI("pd_link", "disconnected");
         online = false;
         recording = false;
-        page = 0;
+        yielded = false;
+        page = kHomePage;
     }
 };
 }
@@ -140,12 +161,16 @@ void watcherPage(int direction) {
     int next = direction == 0 ? 0 : (page + direction + 4) % 4;
     deadline = millisNow() + 15000;
     page = next;
-    static const char* names[] = {"小智", "电脑应用", "语音输入", "小 E"};
-    notify(names[next]);
+    notify(kPageNames[next]);
+}
+// 三击只在电脑应用页和小智页之间来回切，不经过语音输入和小 E。
+void watcherToggle() {
+    if (!online || !idle() || recording) return;
+    watcherPage(page == kHomePage ? 0 : kHomePage);
 }
 bool watcherRotate(bool clockwise) {
     if (!online || !idle() || !page) return false;
-    if (page == 1) {
+    if (page == kHomePage) {
         deadline = millisNow() + 15000;
         enqueue(clockwise ? 1 : 2);
     } else if (!recording) watcherPage(clockwise ? 1 : -1);
@@ -155,7 +180,8 @@ bool watcherPress(bool twice) {
     if (!online || !idle()) return false;
     if (recording.exchange(false)) {
         enqueue(8);
-        page = 0;
+        page = kHomePage;
+        deadline = millisNow() + 15000;
         return true;
     }
     if (twice || page >= 2) {
@@ -165,9 +191,10 @@ bool watcherPress(bool twice) {
         recording = true;
         return true;
     }
-    if (page == 1) {
+    if (page == kHomePage) {
         enqueue(3);
-        page = 0;
+        page = kHomePage;
+        deadline = millisNow() + 15000;
         return true;
     }
     return false;
