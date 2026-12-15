@@ -37,7 +37,8 @@ uint32_t millisNow() { return esp_timer_get_time() / 1000; }
 bool idle() { return Application::GetInstance().GetDeviceState() == kDeviceStateIdle; }
 void notify(const std::string& text) {
     Application::GetInstance().Schedule([text] {
-        if (auto display = Board::GetInstance().GetDisplay()) display->ShowNotification(text);
+        // 状态和选中的应用名要能看清，默认 3 秒太短。
+        if (auto display = Board::GetInstance().GetDisplay()) display->ShowNotification(text, 6000);
     });
 }
 void enqueue(uint8_t code) {
@@ -156,12 +157,16 @@ struct Channel {
 
 // ---- 交互只在小智空闲时接管 ----
 void watcherPage(int direction) {
-    if (!online || !idle() || recording) return;
+    if (!online || !idle() || recording) {
+        ESP_LOGI("pd_page", "refused online=%d idle=%d recording=%d", (int)online, (int)idle(), (int)recording);
+        return;
+    }
     if (page == 1) enqueue(4);
     int next = direction == 0 ? 0 : (page + direction + 4) % 4;
     deadline = millisNow() + 15000;
     page = next;
     notify(kPageNames[next]);
+    ESP_LOGI("pd_page", "page=%d %s", next, kPageNames[next]);
 }
 // 三击只在电脑应用页和小智页之间来回切，不经过语音输入和小 E。
 void watcherToggle() {

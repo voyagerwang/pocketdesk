@@ -8,6 +8,25 @@ import AppKit
 import Speech
 import AVFoundation
 
+/// Watcher 交互的诊断日志，设备只回执四个字，根因要能在电脑上查到。
+enum WatcherLog {
+    private static let url = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent("Library/Application Support/VoiceDeck/watcher.log")
+
+    static func write(_ message: String) {
+        let line = "\(ISO8601DateFormatter().string(from: Date())) \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let handle = try? FileHandle(forWritingTo: url) {
+            handle.seekToEndOfFile()
+            handle.write(data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url)
+        }
+    }
+}
+
 final class WatcherDesktop {
     var status: (String) -> Void = { _ in }
     private let carousel = WatcherCarousel()
@@ -15,6 +34,7 @@ final class WatcherDesktop {
 
     func handle(_ frame: Data) -> Bool {
         guard frame.count == 321 else { return false }
+        WatcherLog.write("收到事件码 \(frame.first ?? 255)")
         switch frame.first {
         case 1, 2:
             guard turn == nil else { break }
@@ -86,7 +106,13 @@ private final class WatcherTurn {
         task = recognizer.recognitionTask(with: request) { [weak self] result, error in
             DispatchQueue.main.async {
                 guard let self, self.task != nil else { return }
-                if error != nil { self.finish("识别失败"); return }
+                if let error {
+                    // 识别失败的原因必须能看出来，否则设备只显示四个字无法定位。
+                    let reason = (error as NSError).localizedDescription
+                    WatcherLog.write("识别失败: \(reason)")
+                    self.finish("识别失败")
+                    return
+                }
                 guard let result, result.isFinal else { return }
                 let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard self.ending, !LockScreenInput.locked, !text.isEmpty else { self.finish("已取消"); return }

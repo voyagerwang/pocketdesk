@@ -61,17 +61,23 @@ void watcherTouchStart() {
         ESP_LOGI("pd_touch", "ready");
         bool down = false;
         int x0 = 0, y0 = 0, dx = 0, dy = 0;
+        uint32_t failures = 0;
         for (;;) {
             vTaskDelay(pdMS_TO_TICKS(25));
             uint16_t x, y;
             uint8_t count = 0;
-            if (esp_lcd_touch_read_data(touch) != ESP_OK) { down = false; continue; }
+            if (esp_lcd_touch_read_data(touch) != ESP_OK) {
+                down = false;
+                if (++failures % 200 == 1) ESP_LOGW("pd_touch", "read failed x%u", (unsigned)failures);
+                continue;
+            }
             if (esp_lcd_touch_get_coordinates(touch, &x, &y, nullptr, &count, 1) && count) {
-                if (!down) { down = true; x0 = x; y0 = y; }
+                if (!down) { down = true; x0 = x; y0 = y; ESP_LOGI("pd_touch", "down %u,%u", x, y); }
                 dx = x - x0;
                 dy = y - y0;
             } else if (down) {
                 down = false;
+                ESP_LOGI("pd_touch", "up dx=%d dy=%d", dx, dy);
                 if (abs(dx) > 65 && abs(dx) > abs(dy)) watcherPage(dx < 0 ? 1 : -1);
                 else if (dy > 65) watcherPage(0);
                 else continue;

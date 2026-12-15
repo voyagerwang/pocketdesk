@@ -86,9 +86,14 @@ final class WatcherCarousel {
     func confirm() -> String {
         guard apps.indices.contains(index), !LockScreenInput.locked else { hide(); return "请先滚动" }
         let app = apps[index]
+        let name = app.localizedName ?? "App"
         hide()
-        guard !app.isTerminated, app.activate(options: []) else { return "切换失败" }
-        return app.localizedName ?? "App"
+        guard !app.isTerminated else { return "切换失败" }
+        if app.activate() { return name }
+        // 已运行的应用 activate 返回 false 时，用工作区打开把窗口切到前面。
+        if let url = app.bundleURL, NSWorkspace.shared.open(url) { return name }
+        WatcherLog.write("切换失败: \(name) activate=false open=false")
+        return "切换失败"
     }
 
     func hide() {
