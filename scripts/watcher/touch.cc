@@ -14,6 +14,8 @@
 #include <cstdlib>
 
 extern void watcherPage(int);
+// 组件按旧驱动语义读取所需的设备句柄，由这里注入。
+extern "C" i2c_master_dev_handle_t watcherTouchDevice;
 static esp_lcd_touch_handle_t touch;
 
 static bool setupTouch() {
@@ -27,8 +29,18 @@ static bool setupTouch() {
     i2c_master_bus_handle_t bus;
     if (i2c_new_master_bus(&busConfig, &bus) != ESP_OK) return false;
     if (i2c_master_probe(bus, ESP_LCD_TOUCH_IO_I2C_SPD2010_ADDRESS, 100) != ESP_OK) return false;
+
+    i2c_device_config_t devConfig{};
+    devConfig.dev_addr_length = I2C_ADDR_BIT_LEN_7;
+    devConfig.device_address = ESP_LCD_TOUCH_IO_I2C_SPD2010_ADDRESS;
+    devConfig.scl_speed_hz = 100000;
+    // 触控 IC 在 BIOS 模式下会接收启动命令但回 NACK，关闭检查才能把它推进 CPU 模式。
+    devConfig.flags.disable_ack_check = true;
+    if (i2c_master_bus_add_device(bus, &devConfig, &watcherTouchDevice) != ESP_OK) return false;
+
     esp_lcd_panel_io_i2c_config_t ioConfig = ESP_LCD_TOUCH_IO_I2C_SPD2010_CONFIG();
-    ioConfig.scl_speed_hz = BSP_TOUCH_I2C_CLK;
+    // 读已由 watcherTouchDevice 按旧驱动语义完成，panel_io 只承载写命令。
+    ioConfig.scl_speed_hz = 100000;
     esp_lcd_panel_io_handle_t io;
     if (esp_lcd_new_panel_io_i2c(bus, &ioConfig, &io) != ESP_OK) return false;
     esp_lcd_touch_config_t config{};
