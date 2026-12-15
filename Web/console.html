@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
   [INPUT]: 依赖 console-main.js 管理状态、设备、接收者、应用与快捷键事务，委托 console-connection.js 渲染当前 IP 主入口与可选电脑名称入口，console-mijia.js 管理米家扫码与连接核验，console-mijia-scope.js 独立读取家庭并保存设备控制范围，页面说明灯/开关与只读温湿度最小能力与模型数据边界；主题在样式前预应用，真实值由主脚本读取 /api/status 校正；小精灵图标为原版 orb 引擎导出的固定左视 SVG（归属见 docs/orb-attribution.md）。
-  [OUTPUT]: 增加EasyInput小E语音配置与草稿处理；电脑端控制台：授权引导、IP 扫码连接（App 与浏览器共用，内嵌 token；明确 IP 会变化，电脑名称连接仅按需展开并说明手机兼容性，服务失败立即清除旧地址和二维码）、应用管理（搜索/添加/拖拽排序/删除/自定义图标）、网页文件发送与完整快捷解锁管理；快捷键管理（录制产出语义串 hotkey 如 "Cmd+Shift+Z"/"Return"；主键只认 event.code 物理键位不回退 IME 可污染的 event.key，拦截 isComposing 与纯修饰键；键位标签用 .keycap 样式、label 与键位重复时只显示一个；支持重录/拖拽排序/单击删除，保存失败恢复原项；预设动作由 /api/status.actions 下发，点选即添加、不进录制流程，已添加的置灰判重，预设项不可重录）；默认经典蓝主题，:root[data-theme="muji"] 按需切换米白克制风；头部"经典蓝/米白"分段开关 POST /api/theme 写 Mac 本机，手机页自动跟随。
+  [OUTPUT]: 首页统一投屏入口，四区导航、USB 导入与按需授权提示，说明锁屏桌面操作需经安卓手机解锁并确认；增加EasyInput小E语音配置与草稿处理；电脑端控制台：授权引导、IP 扫码连接（App 与浏览器共用，内嵌 token；明确 IP 会变化，电脑名称连接仅按需展开并说明手机兼容性，服务失败立即清除旧地址和二维码）、应用管理（搜索/添加/拖拽排序/删除/自定义图标）、网页文件发送与完整快捷解锁管理；快捷键管理（录制产出语义串 hotkey 如 "Cmd+Shift+Z"/"Return"；主键只认 event.code 物理键位不回退 IME 可污染的 event.key，拦截 isComposing 与纯修饰键；键位标签用 .keycap 样式、label 与键位重复时只显示一个；支持重录/拖拽排序/单击删除，保存失败恢复原项；预设动作由 /api/status.actions 下发，点选即添加、不进录制流程，已添加的置灰判重，预设项不可重录）；默认经典蓝主题，:root[data-theme="muji"] 按需切换米白克制风；头部"经典蓝/米白"分段开关 POST /api/theme 写 Mac 本机，手机页自动跟随。
   小精灵模型配置：每家服务商独立保存名称、模型、地址与密钥，列表提供显式启用与脱敏摘要；添加/编辑表单按需展开，支持仅保存和保存并使用；Codex 登录额度保留试验入口，测试只调用模拟工具。
   米家连接：电脑本机生成二维码、按服务端期限显示、扫码确认后核验连接；过期/取消/失败移除旧码，重新连接取消时保留原授权。连接后需显式保存允许查询与控制的单个家庭，不默认选择，不提供所有家庭；换账号重新读取并选择，场景暂停执行。
   THESIS: 已保存服务商列表是主体，显式启用决定下一次任务的模型来源。
@@ -210,21 +210,28 @@ a.url-link.is-empty{text-decoration:none;cursor:default;pointer-events:none}
 .device-popover h3{font-size:.875rem;margin:0 0 .5rem}
 .device-popover details{margin-top:1rem}
 </style>
-<link rel="stylesheet" href="/console-actions.css?v=1">
+<link rel="stylesheet" href="/console-actions.css?v=4">
 <link rel="stylesheet" href="/console-mijia.css?v=1">
 </head>
 <body>
 <main>
   <header><h1>PocketDesk 控制台</h1><span class="header-tools"><span id="theme-switch" class="theme-switch" role="group" aria-label="界面主题"><button type="button" data-theme-choice="classic">经典蓝</button><button type="button" data-theme-choice="muji">米白</button></span><span id="conn" class="pill">连接中</span><details class="device-menu" id="device-menu"><summary id="device-count" class="pill">设备连接</summary><div class="device-popover"><h3>当前连接</h3><div id="device-current">正在读取…</div><details><summary>连接记录</summary><p class="hint">最近 30 天，最多 500 条；时间按心跳记录。</p><div id="device-history"></div></details></div></details></span></header>
+  <nav class="desk-nav" aria-label="控制台">
+    <a href="#connect-card" data-page="home">连接与传输</a>
+    <a href="#apps-card" data-page="apps">应用与快捷键</a>
+    <a href="#mijia-card" data-page="assistant">小 E 与米家</a>
+    <a href="#system-card" data-page="system">系统设置</a>
+  </nav>
+  <a class="access-warning" href="#system-card">辅助功能尚未授权，前往设置 →</a>
 
-  <section class="card">
-    <h2><span class="step">1</span>系统授权</h2>
+  <section class="card" id="system-card" data-area="system">
+    <h2>系统授权</h2>
     <p class="sub" id="authSub">Mac 需要辅助功能权限才能把文字和鼠标事件注入目标应用。</p>
     <div class="row"><span id="authState">检查中…</span><button id="openSettings" class="btn primary">打开系统设置</button></div>
     <p class="hint" id="authHint" style="margin-top:12px">在"隐私与安全性 → 辅助功能"中打开 PocketDesk 的开关，完成后本页状态会自动变绿。</p>
   </section>
 
-  <section class="card" id="voice-input-card">
+  <section class="card" id="voice-input-card" data-area="assistant">
     <h2>语音输入 <span id="viState" class="pill">检查中…</span></h2>
     <p class="sub">语音键（耳机与小精灵）只负责发送豆包输入法的语音快捷键，识别由豆包完成。这台 Mac 上没装、没启用或当前没选中豆包输入法时，按下语音键不会有任何反应。</p>
     <div class="row" id="viActions">
@@ -235,9 +242,8 @@ a.url-link.is-empty{text-decoration:none;cursor:default;pointer-events:none}
     <p id="viHint" class="hint" role="status" aria-live="polite"></p>
   </section>
 
-  <section class="card">
-    <h2 class="connection-heading"><span class="step">2</span>手机扫码连接<span id="phoneState" class="pill">等待手机连接…</span></h2>
-    <nav class="console-shortcuts" aria-label="常用操作"><a class="btn primary" href="#phone-files-card">发送文件</a><a class="btn" href="#quick-unlock-card">快捷解锁设置</a><a class="btn" href="#mijia-card">米家连接</a></nav>
+  <section class="card" id="connect-card" data-area="home">
+    <h2 class="connection-heading">手机扫码连接<span id="phoneState" class="pill">等待手机连接…</span></h2>
     <div id="connect">
       <div class="qr-item">
         <img id="qr-ip" class="connection-qr" alt="当前 IP 连接二维码，PocketDesk App 和浏览器通用" hidden>
@@ -246,6 +252,10 @@ a.url-link.is-empty{text-decoration:none;cursor:default;pointer-events:none}
         <p id="connect-message" class="connection-message" role="status">正在生成连接码…</p>
       </div>
       <div class="connect-info"><p id="connectionHelp" class="hint">手机和电脑需连同一 Wi-Fi。当前 IP 可能随网络变化。</p></div>
+    </div>
+    <div class="cast-entry">
+      <button type="button" id="castOpen" class="btn">投屏</button>
+      <span id="castStatus" class="hint" role="status">显示手机画面，或接收视频 App 投放</span>
     </div>
     <details id="connectionFallback" class="connection-fallback" hidden>
       <summary>电脑名称网址（手机需支持解析）</summary>
@@ -258,7 +268,15 @@ a.url-link.is-empty{text-decoration:none;cursor:default;pointer-events:none}
     </details>
   </section>
 
-  <section id="phone-files-card" class="card">
+  <section class="card" id="import-card" data-area="home">
+    <div class="usb-info">
+      <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="2" width="12" height="20" rx="3"/><path d="M8 18.5h2M12 12h10m-4-4 4 4-4 4"/></svg>
+      <div><h2>从手机导入</h2><p class="hint">用 USB 连接安卓手机，选择「文件传输」。仅导入新增照片和视频。</p></div>
+    </div>
+    <button class="btn primary" id="usbImport">导入照片和视频</button>
+    <p id="usbStatus" class="hint" role="status"></p>
+  </section>
+  <section id="phone-files-card" class="card" data-area="home">
     <h2>发送文件到手机</h2>
     <p class="sub">拖入文件，或从电脑选择。最多 20 个、合计 512 MB。</p>
     <div id="sendFileDrop" class="console-file-drop" tabindex="0">
@@ -268,7 +286,7 @@ a.url-link.is-empty{text-decoration:none;cursor:default;pointer-events:none}
     <p id="sendFileStatus" class="hint" role="status" aria-live="polite"></p>
     <div id="sendFileList"></div>
   </section>
-  <section id="quick-unlock-card" class="card">
+  <section id="quick-unlock-card" class="card" data-area="system">
     <h2>快捷解锁 <span id="quickUnlockState" class="pill">读取中…</span></h2>
     <p class="sub">用手机验证身份后解锁这台 Mac。密码只存本机钥匙串，手机不保存电脑密码。</p>
     <div id="quControls">
@@ -290,8 +308,8 @@ a.url-link.is-empty{text-decoration:none;cursor:default;pointer-events:none}
     <p id="quHint" class="hint" role="status" aria-live="polite"></p>
   </section>
 
-  <section class="card">
-    <h2><span class="step">3</span>应用管理</h2>
+  <section class="card" id="apps-card" data-area="apps">
+    <h2>应用管理</h2>
     <p class="sub">添加电脑上任意应用，调整手机面板的图标顺序；顺序保存在这台 Mac 上。</p>
     <input id="search" type="search" placeholder="搜索已安装应用…" autocomplete="off">
     <div id="results"></div>
@@ -299,8 +317,8 @@ a.url-link.is-empty{text-decoration:none;cursor:default;pointer-events:none}
     <div class="row" style="margin-top:14px"><span id="saveState"></span></div>
   </section>
 
-  <section class="card">
-    <h2><span class="step">4</span>快捷键</h2>
+  <section class="card" id="keys-card" data-area="apps">
+    <h2>快捷键</h2>
     <p class="sub">手机输入框下方会显示这些按钮，点一下就把对应按键发给 Mac 当前前台应用；可以只按一个键，也可以带修饰键。最多 12 个。</p>
     <div class="row" style="margin-bottom:12px">
       <button id="scRecord" class="btn" style="flex:1">录制按键</button>
@@ -315,8 +333,8 @@ a.url-link.is-empty{text-decoration:none;cursor:default;pointer-events:none}
     <p id="scSaveState" class="hint" role="status" aria-live="polite"></p>
   </section>
 
-  <section class="card">
-    <h2><span class="step">5</span>最近动作</h2>
+  <section class="card" id="recent-card" data-area="system">
+    <h2>最近动作</h2>
     <p class="sub">手机端每一次点击都会记在这里。手机上「点了没反应」时，来这里看它到底走到哪一步——多数情况是电脑锁了屏、或当时前台不是你以为的那个应用。</p>
     <div id="activityLog" class="activity-log"></div>
   </section>
@@ -328,7 +346,7 @@ a.url-link.is-empty{text-decoration:none;cursor:default;pointer-events:none}
     FIRST VIEWPORT: 标题右侧账号状态，下方连接动作与家庭控制范围；仅连接中展开二维码。
     FORM: 现有控制台的局部扩展，米家与小精灵模型配置相邻。
   -->
-  <section class="card" id="mijia-card" aria-labelledby="mijia-heading">
+  <section class="card" id="mijia-card" aria-labelledby="mijia-heading" data-area="assistant">
     <h2 class="mijia-heading" id="mijia-heading">米家<span id="mijia-state" class="pill">检查中…</span></h2>
     <p class="sub">连接米家并选择家庭后，可查询温湿度，或控制已支持的灯和开关。</p>
     <p id="mijia-message" class="mijia-message" role="status" aria-live="polite">正在检查连接…</p>
@@ -368,8 +386,8 @@ a.url-link.is-empty{text-decoration:none;cursor:default;pointer-events:none}
     </section>
   </section>
 
-  <section class="card" id="voice-card" aria-labelledby="voiceHeading">
-    <h2 id="voiceHeading">小精灵 · 语音唤醒</h2>
+  <section class="card" id="voice-card" aria-labelledby="voiceHeading" data-area="assistant">
+    <h2 id="voiceHeading">小 E · 语音唤醒</h2>
     <p class="sub"><span id="voiceSource">EasyInput AI · 蓝牙麦克风</span> · <span id="voiceBinding">读取中…</span></p>
     <p class="hint" id="voiceDevice">读取中…</p>
     <form id="voiceForm">
@@ -384,7 +402,7 @@ a.url-link.is-empty{text-decoration:none;cursor:default;pointer-events:none}
       <label class="field"><span>语速</span><input id="voiceRate" type="range" min="-20" max="20" step="2" value="4" style="max-width:240px"><span id="voiceRateLabel" class="hint">正常</span></label>
       <p><label><input id="voiceEnabled" type="checkbox"> 启用语音唤醒</label></p>
       <p><label><input id="voiceLocked" type="checkbox"> 锁屏时继续监听</label></p>
-      <p class="hint">说“小E，开灯”即可发起指令。收音中再说一次“小E”可以直接重新开一轮。锁屏时可控制已绑定的灯和插座；其他请求保留到解锁后发送。电脑睡眠期间暂停。</p>
+      <p class="hint">说“小E，开灯”即可发起指令。收音中再说一次“小E”可以直接重新开一轮。锁屏时仍可对话、控制已绑定设备。打开应用等桌面操作需在 90 秒内用已配对的安卓 PocketDesk 0.4.2 或更高版本解锁，核对原句后点“继续执行”。仅解锁不会继续。电脑睡眠期间暂停。</p>
       <div class="model-actions"><button class="btn primary" type="submit">保存并应用</button><button class="btn" id="voiceRetry" type="button">重连设备</button><button class="btn" id="voicePreview" type="button">试听音色</button></div>
     </form>
     <p id="voiceStatus" class="hint" role="status" aria-live="polite">读取中…</p>
@@ -398,8 +416,8 @@ a.url-link.is-empty{text-decoration:none;cursor:default;pointer-events:none}
     </div>
   </section>
 
-  <section class="card" id="modelSettings" aria-labelledby="modelHeading">
-    <h2 class="model-heading" id="modelHeading"><span class="step">6</span>小精灵 · 模型服务<span id="agentState" class="pill">检查中…</span></h2>
+  <section class="card" id="modelSettings" aria-labelledby="modelHeading" data-area="assistant">
+    <h2 class="model-heading" id="modelHeading">小 E · 模型服务<span id="agentState" class="pill">检查中…</span></h2>
     <p class="sub">每家服务商的配置独立保存在这台 Mac。点击「使用」切换，下一次任务生效。</p>
     <p id="mCurrent" class="hint" role="status" aria-live="polite">正在读取当前模型…</p>
     <div class="model-toolbar"><h3>API 服务商</h3><button id="mAdd" class="btn" aria-controls="mApiConfig" disabled>添加服务商</button></div>
@@ -482,7 +500,7 @@ themeSwitch.addEventListener('click',async event=>{
 <script src="/console-main.js?v=1"></script>
 <!-- 模型配置与本机管理事务在控制台主业务入口之后加载。 -->
 <script src="/console-agent.js?v=2"></script>
-<script src="/console-actions.js?v=2"></script>
+<script src="/console-actions.js?v=4"></script>
 <script src="/console-voice.js?v=4"></script>
 <script src="/console-mijia-scope.js?v=1"></script>
 <script src="/console-mijia.js?v=1"></script>

@@ -20,6 +20,10 @@ import AppKit
             #"{"app":"Chrome","action":"open_project","project":"PocketDesk"}"#
         ] { assert(AgentWorkspaceRequest.parse(arguments) == nil, arguments) }
         assert(AgentWorkspaceRequest.parse(#"{"app":"WorkBuddy","action":"send_task","project":"PocketDesk","text":"完整任务\n保留约束"}"#)?.text == "完整任务\n保留约束")
+        assert(AgentWorkspaceRequest.isUnscopedWorkBuddyDelegation("让Workbody整理一堂的两个飞书文档"))
+        assert(!AgentWorkspaceRequest.isUnscopedWorkBuddyDelegation("让 WorkBuddy 在 PocketDesk 项目里跑测试"))
+        assert(!AgentWorkspaceRequest.isUnscopedWorkBuddyDelegation("让 WorkBuddy 列一下工作空间"))
+        assert(!AgentWorkspaceRequest.isUnscopedWorkBuddyDelegation("让 Codex 执行测试"))
 
         assert(AgentWorkspacePolicy.matches(" pocketdesk ", labels: ["PocketDesk", "PocketDesk-old"]) == [0])
         assert(AgentWorkspacePolicy.matches("PocketDesk", labels: ["PocketDesk", "POCKETDESK"]).count == 2)
@@ -41,6 +45,25 @@ import AppKit
             result.navigationFrame = navigationFrame
             result.inComposer = inComposer
             return result
+        }
+        let codexPrefill = node("AXTextArea", "", value: "测试正文")
+        let codexSend = node("AXButton", "Send")
+        if case .ready = CodexNavigator.newTaskPage([codexPrefill, codexSend], text: "测试正文", complete: true) {} else {
+            assertionFailure("正文一致且发送可用的 Codex 新任务页应就绪")
+        }
+        for (snapshot, complete) in [
+            ([codexPrefill, node("AXButton", "Send", enabled: false)], true),
+            ([codexPrefill, codexSend], false),
+            ([node("AXTextArea", "", value: "旧草稿"), codexSend], true),
+            ([codexPrefill, node("AXTextArea", "", value: "旧草稿"), codexSend], true)
+        ] {
+            if case .waiting = CodexNavigator.newTaskPage(snapshot, text: "测试正文", complete: complete) {} else {
+                assertionFailure("发送未就绪、只读到局部、正文不一致或输入框不唯一必须继续观察")
+            }
+        }
+        if case .policy = CodexNavigator.newTaskPage([node("AXHeading", "Workspace policy"), codexPrefill, codexSend],
+                                                   text: "测试正文", complete: true) {} else {
+            assertionFailure("原生工作区政策提示阻止提交")
         }
         let editor = node("AXTextArea", "")
         let model = node("AXComboBox", "Select model", value: "PocketDesk", names: ["Select model"])

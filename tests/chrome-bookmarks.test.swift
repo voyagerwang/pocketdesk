@@ -20,6 +20,12 @@ import Foundation
         precondition(ChromeBookmarks.matches(" 个人工作台\n", entries: entries).count == 2)
         let padded = ChromeBookmarks.Entry(id: "Default:9", name: " 个人工作台", folders: [], url: "https://example.com", profile: "Default")
         precondition(ChromeBookmarks.matches("个人工作台", entries: [padded]).count == 1)
+        // 飞书/钉钉文档链接的书签名常带成串零宽与格式字符，不剥掉就永远过不了精确全等比较。
+        let zeroWidth = ChromeBookmarks.Entry(id: "Default:10",
+                                              name: "\u{200B}\u{202C}\u{FEFF}\u{2062}\u{200D}直播 · 钉钉文档",
+                                              folders: [], url: "https://example.com/live", profile: "Default")
+        precondition(ChromeBookmarks.normalized(zeroWidth.name) == "直播 · 钉钉文档")
+        precondition(ChromeBookmarks.matches("直播 · 钉钉文档", entries: [zeroWidth]).count == 1)
         precondition(workbenches.count == 2 && Set(workbenches.map(\.id)).count == 2)
         precondition(workbenches.allSatisfy { $0.folders == ["书签栏", "工作"] && $0.url == "http://localhost:8787" })
         precondition(entries.filter { $0.url == nil }.count == 4)

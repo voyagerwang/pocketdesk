@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Robolectric Android 35 与真实 UnlockActivity，使用本地空配对存储。
- * [OUTPUT]: 首次连接、相机权限拒绝/授权、扫码取消和错误二维码恢复回归；导出窄屏/大字截图。
+ * [OUTPUT]: 解锁后小 E 原句确认、仅解锁与退出保护；首次连接、相机权限拒绝/授权、扫码取消和错误二维码恢复回归；导出窄屏/大字截图。
  * [POS]: 安卓界面沙箱验证，不连接 Mac、不触发解锁或手机硬件相机。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -46,6 +46,35 @@ public class PairingExperienceTest {
             if (contains(((ViewGroup)view).getChildAt(i),text)) return true;
         return false;
     }
+    @Test public void voiceRequiresVerifiedUnlockAndExplicitChoice() throws Exception {
+        try (var controller = Robolectric.buildActivity(UnlockActivity.class).setup()) {
+            UnlockActivity app = controller.get();
+            var choices = new java.util.ArrayList<String>();
+            var result = new org.json.JSONObject().put("outcome", "unlocked");
+            assertFalse(app.reviewVoice(result, choices::add));
+            result.put("voiceReview", new org.json.JSONObject().put("ticket","mock").put("text","打开日历"));
+            assertFalse(app.reviewVoice(result.put("outcome","unconfirmed"), choices::add));
+            result.put("outcome","unlocked");
+            assertTrue(app.reviewVoice(result, choices::add));
+            AlertDialog dialog = ShadowAlertDialog.getLatestAlertDialog();
+            assertTrue(contains(dialog.getWindow().getDecorView(),"打开日历"));
+            assertTrue(choices.isEmpty());
+            dialog.getButton(AlertDialog.BUTTON_NEGATIVE).performClick();
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(java.util.List.of("cancel"), choices);
+            app.reviewVoice(result, choices::add);
+            ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(java.util.List.of("cancel","continue"), choices);
+            app.reviewVoice(result, choices::add);
+            var stale = ShadowAlertDialog.getLatestAlertDialog().getButton(AlertDialog.BUTTON_POSITIVE);
+            controller.pause().stop();
+            stale.performClick();
+            shadowOf(android.os.Looper.getMainLooper()).idle();
+            assertEquals(2,choices.size());
+        }
+    }
+
     @Test public void firstRunHasOneConnectionPathAndActionableHelp() {
         try (var controller = Robolectric.buildActivity(UnlockActivity.class).setup()) {
             UnlockActivity app=controller.get(); View root=app.getWindow().getDecorView();

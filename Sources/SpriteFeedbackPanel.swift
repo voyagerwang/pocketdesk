@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 接收DesktopVoice无焦点语音字幕，依赖 SpriteFileDropView、PhoneFileStore 的批量拖入发送，以及 AppKit、SpriteSubtitleView 的组合字幕、SpriteOrbView 的原版动态组件、SpriteFeedback.ViewModel、AgentTask 与 TaskRecovery 的恢复事实；异步读取系统真实焦点归属，复用 HeadsetLog 记录应用归还请求，监听前台、锁屏和减少动态设置。
+ * [INPUT]: 接收只读本机首字预览与DesktopVoice无焦点语音字幕并清空旧编辑器内容，依赖 SpriteFileDropView、PhoneFileStore 的批量拖入发送，以及 AppKit、SpriteSubtitleView 的组合字幕、SpriteOrbView 的原版动态组件、SpriteFeedback.ViewModel、AgentTask 与 TaskRecovery 的恢复事实；异步读取系统真实焦点归属，复用 HeadsetLog 记录应用归还请求，监听前台、锁屏和减少动态设置。
  * [OUTPUT]: 440pt 紧凑恢复卡以原目标、原因和一个主动作引导；点击后在同一原生字段可见编辑，切换话题保留草稿；语音接收仅呈现状态与真实字幕，不显示占位或前文说明；600pt 普通结果保留有界滚动；被动展示透明精灵面板、原版表情、
  *           文件拖入发送反馈与拖拽期间短暂显现；空闲无提示文字、无收起按钮；明确取消抑制同展示代际迟到状态，并仅在本进程仍持焦点且无其他 key 窗口时归还原应用；恢复动作只发明确意图，执行冻结字幕并交出焦点；接收诊断只读本进程AX身份、输入法来源和修饰键状态，不读取正文。
  * [POS]: 桌面展示层；球体单独在 WebKit 内矢量绘制，正文由原生字体按屏幕比例绘制；语音字幕逐行居中自然展开、满行换行，不随球体缩放或旋转。
@@ -39,6 +39,7 @@ final class SpriteFeedbackPanel: NSPanel {
     var onRecoveryRetryRequested: ((String) -> Void)?
     var onInputIntentChanged: ((TaskRecovery.InputIntent) -> Void)?
     var onDesktopSubmitRequested: (() -> Void)?
+    var interimVoiceText: () -> String = { "" }
     var desktopText: String {
         (desktopInput.currentEditor() as? NSTextView)?.string ?? desktopInput.stringValue
     }
@@ -352,7 +353,9 @@ final class SpriteFeedbackPanel: NSPanel {
     func updateDesktopSubtitle() {
         guard desktopMode, !desktopInput.isHidden else { return }
         let editor = desktopInput.currentEditor() as? NSTextView
-        desktopSubtitle.update(text: desktopText,
+        let text = desktopText
+        let preview = text.isEmpty && !textEntryMode && editor?.hasMarkedText() != true ? interimVoiceText() : ""
+        desktopSubtitle.update(text: preview.isEmpty ? text : preview,
                                markedRange: editor?.hasMarkedText() == true ? editor?.markedRange() : nil)
     }
     /// 最终组合文字已接受后，只结束编辑；同一字幕保留原字号、滚动位置与高度。
@@ -376,6 +379,7 @@ final class SpriteFeedbackPanel: NSPanel {
         if status.isEmpty { dismissDesktopCapture(); return }
         desktopMode = true; hiddenByApplication = false; textEntryMode = false
         desktopInput.isHidden = true; releaseDesktopFocus()
+        desktopInput.stringValue = ""
         bubble.isHidden = true; answerScroll.isHidden = true; connectionNotice.isHidden = true
         subtitleScroll.isHidden = false; desktopSubtitle.update(text: text)
         configureRecovery(nil, taskId: nil); desktopStatus(status)

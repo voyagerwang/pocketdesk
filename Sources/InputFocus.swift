@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 AppKit Accessibility、唯一活动应用与 Carbon 即时前台进程的交叉证据；窗口层序不授权输入。
- * [OUTPUT]: 共享键盘应用归属及来源诊断，AX 明确归属优先，仅实际缺值且活动/即时进程及系统控件一致时补证；提供 InputFocus 三态焦点探测、带 PID/聚焦窗口/WebArea 校验的安全鼠标锚点、有界查找、显式聚焦及无正文诊断。
+ * [OUTPUT]: 共享键盘应用归属及来源诊断，AX 明确归属优先，仅实际缺值且活动/即时进程及系统控件一致时补证；提供 InputFocus 三态焦点探测、带 PID/聚焦窗口/WebArea 校验的安全鼠标锚点、有界查找、显式聚焦及无正文诊断；另提供 wakeAccessibilityTree 供只读工具（读网页）共用同一份 AX 树唤醒节流与存活记录。
  * [POS]: Sources 的焦点能力边界；InputExecutor 决定是否允许聚焦，全屏绑定输入只读探测。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md。focusedElement 读不到焦点时对 Electron 应用写 AXManualAccessibility（附 AXEnhancedUserInterface）激活其 AX 树：先 false 再 true 强制状态变化，使清空等可核验路径对 AX 盲的 Electron 应用生效；但**树确认存活过（成功读到过焦点元素）的 pid 不因瞬时读抖动重写激活属性**——重写会强制 Chromium 重建整棵树、作废全部已捕获 AX 引用（实时输入第二字冻结/清空连败的元凶），活树 pid 只做 300ms 有界重试，确需重写时冷却拉长到 10s；撞节流不放弃而是继续等待重读。另提供 focusedApplicationPID（系统级键盘焦点归属，打字落点真值，激活核验与逐键门禁用；窗口 z 序仅供界面展示）。不改变"读不到控件不盲删"的红线
  */
@@ -313,6 +313,10 @@ enum InputFocus {
 
     private static var manualAccessibilityAttempts: [pid_t: TimeInterval] = [:]
     private static let activationLock = NSLock()
+    /// 只读工具（读网页等）同样需要 Chromium 把 AX 树建起来。共用这一份节流与存活记录，
+    /// 避免两个调用方各自重写激活属性——重写会强制重建整棵树、作废正在进行的实时输入已捕获的引用。
+    /// 返回 true 表示本次真的写入了，调用方需等待树异步建成后重读。
+    static func wakeAccessibilityTree(pid: pid_t) -> Bool { activateManualAccessibility(pid: pid) }
     /// 至少成功读到过一次焦点元素的 pid：AX 树确认存活过。激活属性对这些 pid 不再轻易重写。
     private static var treeAlivePids: Set<pid_t> = []
     private static func noteTreeAlive(_ pid: pid_t) {

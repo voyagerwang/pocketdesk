@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Foundation 的 URLSession/JSONSerialization、ModelConfig 后端选择及 CodexModelClient 的登录额度规划能力。
- * [OUTPUT]: 对外提供统一 ModelClient.send；Codex 与 API 都返回 content、tool_calls 与带来源的 usage，失败不自动跨后端重试。API 默认流式（SSE 增量拼装 content 与 tool_calls、末块用量），经线程旁路把累计文字交给观察者；请求体键排序以稳定命中服务端前缀缓存；服务端拒收流式参数（400）时同一请求退回整段一次；系统代理隧道建起来但 TLS 握手失败（代理节点挂了）时，绕开代理直连重发一次。
+ * [OUTPUT]: 对外提供统一 ModelClient.send；Codex 与 API 都返回 content、tool_calls 与带来源的 usage，失败不自动跨后端重试。API 默认流式（SSE 增量拼装 content 与 tool_calls、末块用量），经线程旁路把累计文字交给观察者；请求体键排序以稳定命中服务端前缀缓存；服务端拒收流式参数（400）时同一请求退回整段一次；系统代理隧道建起来但 TLS 握手失败（代理节点挂了）时，绕开代理直连重发一次。另提供 ModelClient.fetch——只读工具共用的 GET/POST 路由，与模型请求共享同一份路由记忆与代理降级，搜索等工具不再各自拿裸 URLSession.shared（那会造成「模型能通、搜索全空」的半边网络）。
  * [POS]: Sources 的模型适配层最薄的一层：只翻译协议，不持有任何工具执行权。
  *        工具由 PocketDesk 本地执行后作为结果回传，模型永远不能直接操作电脑。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -89,6 +89,38 @@ enum ModelClient {
         routeLock.lock(); defer { routeLock.unlock() }
         if available { directHosts[host] = Date().timeIntervalSince1970 + directMemory }
         else { directHosts.removeValue(forKey: host) }
+    }
+
+    // MARK: - 只读工具的共用路由
+    //
+    // 搜索这类只读工具曾经各自拿裸 URLSession.shared 走系统代理，于是出现过「模型能通、搜索全空」
+    // 的半边网络：代理节点挂了模型会绕直连，搜索不会。这里把同一套路由记忆与降级交给它们复用，
+    // 以后新增只读工具不再需要各自实现一遍代理策略。
+    /// `directFirst` 用于本来就该直连的目标（搜索引擎按出口 IP 做地域个性化，走代理会把中文查询污染成海外结果）。
+    static func fetch(_ request: URLRequest, directFirst: Bool = false,
+                      completion: @escaping (Data?, HTTPURLResponse?, Error?) -> Void) {
+        let host = request.url?.host ?? ""
+        fetchAttempt(request, host: host, bypassProxy: directFirst || preferDirect(host), canRetry: true, completion: completion)
+    }
+
+    private static func fetchAttempt(_ request: URLRequest, host: String, bypassProxy: Bool, canRetry: Bool,
+                                     completion: @escaping (Data?, HTTPURLResponse?, Error?) -> Void) {
+        let configuration = bypassProxy ? directSessionConfiguration() : sessionConfiguration()
+        let session = URLSession(configuration: configuration)
+        session.dataTask(with: request) { data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode
+            // 传输层失败或服务端 5xx 才值得换一条路由；4xx 是请求本身的问题，换路由不会变。
+            let routeFailed = error != nil || (status ?? 0) >= 500
+            if routeFailed, canRetry {
+                let next = !bypassProxy
+                if bypassProxy { rememberDirect(host, available: false) }
+                fetchAttempt(request, host: host, bypassProxy: next, canRetry: false, completion: completion)
+                return
+            }
+            if !routeFailed, bypassProxy { rememberDirect(host, available: true) }
+            completion(data, response as? HTTPURLResponse, error)
+        }.resume()
+        session.finishTasksAndInvalidate()
     }
 
     /// 请求体逐字节稳定：键排序后，同样的系统提示词与工具定义每次序列化都一样，服务端前缀缓存才能命中。

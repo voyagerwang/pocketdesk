@@ -1,5 +1,5 @@
 /**
- * [INPUT]: AppKit 原生文件选择器、PhoneFileStore 快照和 LockScreenInput 锁屏状态。
+ * [INPUT]: 接入 PhoneImport 本机 USB 导入，PhoneCasting 统一投屏面板、AppKit 原生文件选择器、PhoneFileStore 快照和 LockScreenInput 锁屏状态。
  * [OUTPUT]: 网页回调与菜单共用选择器和快照准备； Dock 右键与应用菜单的“发送文件到手机…”明确入口；用户多选后后台准备，回执只表示等待手机接收。
  * [POS]: 电脑本机发送入口，不依赖手机任务或隐藏的小精灵，不读取未选择的文件。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -14,6 +14,12 @@ final class PhoneFilePicker: NSObject {
         let item = NSMenuItem(title: "发送文件到手机…", action: #selector(chooseFiles), keyEquivalent: "")
         item.target = self
         menu.addItem(item)
+        #if canImport(PhoneMTP)
+        let receive = menu.addItem(withTitle:"从手机导入照片和视频…",action:#selector(PhoneImport.openPanel),keyEquivalent:"")
+        receive.target = PhoneImport.shared
+        #endif
+        let casting = menu.addItem(withTitle:"投屏…", action:#selector(PhoneCasting.openPanel), keyEquivalent:"")
+        casting.target = PhoneCasting.shared
         return menu
     }
     func installMenu() {
@@ -24,7 +30,7 @@ final class PhoneFilePicker: NSObject {
         appMenu.addItem(.separator())
         appMenu.addItem(NSMenuItem(title: "退出 PocketDesk", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
         appItem.submenu = appMenu; bar.addItem(appItem)
-        let fileItem = NSMenuItem(title: "文件", action: nil, keyEquivalent: "")
+        let fileItem = NSMenuItem(title: "设备", action: nil, keyEquivalent: "")
         fileItem.submenu = menu(); bar.addItem(fileItem)
         NSApp.mainMenu = bar
     }

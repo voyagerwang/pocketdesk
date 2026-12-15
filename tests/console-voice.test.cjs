@@ -1,6 +1,6 @@
 /**
  * [INPUT]: console-voice真实脚本与内存DOM/请求/时钟替身。
- * [OUTPUT]: 验证配置草稿保留、应答池与音色/语速保存、神经与系统音色分组渲染、试听、显式启用/重连、未发送与较早未发送正文的处理、保存失败不丢选择、输入源与键盘能力展示及并发门禁。
+ * [OUTPUT]: 验证收音切换后仍能看上次唤醒来源、配置草稿保留、应答池与音色/语速保存、神经与系统音色分组渲染、试听、显式启用/重连、未发送与较早未发送正文的处理、保存失败不丢选择、输入源与键盘能力展示及并发门禁。
  * [POS]: 自动语音控制台隔离回归；不连接生产服务、不申请权限或执行任务。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -91,6 +91,9 @@ const flush = () => new Promise(resolve => setImmediate(resolve));
   fail = false; state.fallback = true; state.bound = true; state.deviceCapabilities = {}; state.deviceFirmware = '';
   await poll(); await flush();
   assert.match(node('voiceBinding').textContent, /电脑麦克风/);
+  state.source = '电脑内置麦克风'; state.lastWakeSource = '开发板麦克风';
+  await poll(); await flush();
+  assert.match(node('voiceSource').textContent, /当前收音.*电脑.*上次唤醒.*开发板/);
   assert.match(node('voiceDevice').textContent, /未上报/);
   state.deviceCapabilities = { speaker_playback: true }; state.deviceFirmware = '0.1.60';
   await poll(); await flush();

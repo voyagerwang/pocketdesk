@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 UnlockCoordinator 的本机授权、SecureTransport 身份与 Foundation/CryptoKit。
- * [OUTPUT]: 提供原生 HTTPS 请求路由和包含证书指纹的五分钟配对邀请；不返回电脑密码；本机控制台可读取仅含阶段、时间和错误的最近回执，不存密码/挑战/签名。
+ * [OUTPUT]: VoiceUnlockGate 仅在原生解锁核实后随回执附上待审阅指令，独立消费手机决定；提供原生 HTTPS 请求路由和包含证书指纹的五分钟配对邀请；不返回电脑密码；本机控制台可读取仅含阶段、时间和错误的最近回执，不存密码/挑战/签名。
  * [POS]: 安卓/iOS 共用的直连适配层；独立于旧网页 token，未配对只能提交持有邀请的注册。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -9,6 +9,7 @@ import CryptoKit
 
 final class UnlockNativeHTTP {
     let coordinator: UnlockCoordinator
+    var voiceGate: VoiceUnlockGate?
     var onPairingCode: ((String, String) -> Void)?
     private let queue = DispatchQueue(label: "PocketDesk.nativeUnlock.http")
     private let inputQueue = DispatchQueue(label: "PocketDesk.nativeUnlock.input")
@@ -83,8 +84,19 @@ final class UnlockNativeHTTP {
                 guard !busy else { respond(["error": "busy"]); return }
                 let request = UUID().uuidString
                 var result = coordinator.handleUnlockRequest(requestId: request, nativeCredential: id)
+                if result["challenge"] != nil, json["reviewVoice"] as? Bool == true {
+                    voiceGate?.bind(challenge: request)
+                }
                 result["requestId"] = request
                 respond(result); return
+            }
+            if path == "/api/native-unlock/voice-decision" {
+                guard let ticket = json["ticket"] as? String, let decision = json["decision"] as? String,
+                      ["continue", "cancel"].contains(decision), connected(),
+                      voiceGate?.decide(phone: id, ticket: ticket, resume: decision == "continue") == true else {
+                    respond(["error": "voice-expired", "detail": "指令已失效或已处理，请检查电脑上的任务状态。"]); return
+                }
+                respond(["accepted": true]); return
             }
             if path == "/api/native-unlock/assert" {
                 guard !busy, let request = json["requestId"] as? String,
@@ -97,7 +109,12 @@ final class UnlockNativeHTTP {
                     coordinator.handleNativeAssertion(requestId: request, credentialId: id, signature: sig,
                         connected: connected) { result in
                             self.queue.async { self.busy = false }
-                            respond(result)
+                            var response = result
+                            if result["outcome"] as? String == "unlocked" {
+                                // 附件由固定身份的 TLS 保护，不修改原始签名封套的 signedData。
+                                response["voiceReview"] = self.voiceGate?.unlocked(challenge: request, phone: id)
+                            }
+                            respond(response)
                         }
                 }
                 return

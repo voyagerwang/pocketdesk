@@ -1,5 +1,5 @@
 #!/bin/zsh
-# [INPUT]: 依赖 Swift/AppKit/WebKit、Sources、Web、Resources/Info.plist、AppIcon.icns 与米家 JSON 桥接、公开规格网络缓存、最小设备能力策略、一次温湿度读取及可选依赖安装脚本。 [OUTPUT]: 重装并启动 ~/Applications/PocketDesk.app。
+# [INPUT]: phone-import.zsh 打包 MTP，依赖 Swift/AppKit/WebKit、Sources、Web、Resources/Info.plist、AppIcon.icns、米家 JSON 桥接与已安装的本机投屏助手。 [OUTPUT]: 保留投屏助手，重装并启动 ~/Applications/PocketDesk.app。
 # [POS]: scripts 的本机安全重装入口（替代 install-app.sh 中触发 safe-delete 的 rm -rf 整目录删除）。
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 set -euo pipefail
@@ -26,7 +26,8 @@ mkdir -p "$BUILD_APP/Contents/MacOS" "$BUILD_APP/Contents/Resources" "$INSTALL_D
 # “input file was modified during the build”并整轮失败。
 mkdir -p "$TEMP_DIR/Sources"
 cp "$ROOT_DIR"/Sources/*.swift "$TEMP_DIR/Sources/"
-swiftc "$TEMP_DIR"/Sources/*.swift -o "$BUILD_APP/Contents/MacOS/VoiceDeck" -framework AppKit -framework WebKit -framework Network -framework CoreImage -framework Carbon -Xlinker -sectcreate -Xlinker __CGPreLoginApp -Xlinker __cgpreloginapp -Xlinker /dev/null
+source "$ROOT_DIR/scripts/phone-import.zsh"
+swiftc "${phone_flags[@]}" "$TEMP_DIR"/Sources/*.swift -o "$BUILD_APP/Contents/MacOS/VoiceDeck" -framework AppKit -framework WebKit -framework Network -framework CoreImage -framework Carbon -Xlinker -sectcreate -Xlinker __CGPreLoginApp -Xlinker __cgpreloginapp -Xlinker /dev/null
 cp "$ROOT_DIR/Resources/Info.plist" "$BUILD_APP/Contents/Info.plist"
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$BUILD_APP/Contents/Resources/AppIcon.icns"
 copy_tree() {
@@ -47,6 +48,16 @@ cp "$ROOT_DIR/scripts/tts-say.py" "$BUILD_APP/Contents/Resources/TTS/tts-say.py"
 # 打包自检：缺少随包 TTS 脚本必须当场失败。
 [ -f "$BUILD_APP/Contents/Resources/TTS/tts-say.py" ] || { echo "打包缺少 TTS 脚本，音色会退回系统音色" >&2; exit 1; }
 mkdir -p "$BUILD_APP/Contents/Helpers"
+# 本机投屏助手是用户已安装的功能原件：安全重装只换主程序，不能让旧 App 移入废纸篓后把助手一并带走。
+for helper in 安卓投屏 影视投屏; do
+  for base in "$HOME/Desktop" "$INSTALL_APP/Contents/Helpers"; do
+    if [[ -d "$base/$helper.app" ]]; then
+      copy_tree "$base/$helper.app" "$BUILD_APP/Contents/Helpers/$helper.app"
+      codesign --force --sign - "$BUILD_APP/Contents/Helpers/$helper.app"
+      break
+    fi
+  done
+done
 xcrun clang -fobjc-arc -Wall -Wextra -framework Foundation -framework IOKit "$ROOT_DIR/Helpers/HeadsetOptionMapping/main.m" -o "$BUILD_APP/Contents/Helpers/HeadsetOptionMapping"
 "$BUILD_APP/Contents/Helpers/HeadsetOptionMapping" --self-test
 codesign --force --sign - --identifier dev.voicedeck.headset-option-mapping "$BUILD_APP/Contents/Helpers/HeadsetOptionMapping"

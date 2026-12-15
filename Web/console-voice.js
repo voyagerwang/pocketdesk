@@ -1,6 +1,6 @@
 /**
  * [INPUT]: console-actions共享的本机请求封装、voice控制台卡片及只读运行状态。
- * [OUTPUT]: 唤醒/应答/音色配置及试听、重连；当前输入源与键盘自报能力、旧输入队列逐条显式处理，展示余量，轮询保留配置草稿。
+ * [OUTPUT]: 唤醒/应答/音色配置及试听、重连；当前输入源、最近唤醒来源与键盘自报能力、旧输入队列逐条显式处理，展示余量，轮询保留配置草稿。
  * [POS]: 小E本机语音设置；不在网页收音、不执行设备指令、不读取第三方配套应用凭据。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -70,9 +70,11 @@
 
   function render(state, saved) {
     $('voiceStatus').textContent = state.status;
-    $('voiceSource').textContent = state.source;
-    $('voiceBinding').textContent = state.fallback
-      ? '键盘未连接，暂用电脑麦克风'
+    $('voiceSource').textContent = state.lastWakeSource
+      ? '当前收音 · ' + state.source + ' ｜ 上次唤醒 · ' + state.lastWakeSource
+      : state.source;
+    $('voiceBinding').textContent = state.boardActive ? '开发板收音中' : state.fallback
+      ? '使用电脑麦克风'
       : (state.bound ? '已绑定这只键盘' : '启用后连接并绑定 EasyInput');
     device(state);
     if (!loaded || saved) {

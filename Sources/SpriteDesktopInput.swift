@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 接收DesktopVoice完整自动语音提交，依赖原生小精灵接收框、系统输入焦点、耳机默认/自定义操作与 TaskService。
- * [OUTPUT]: 显式恢复选择绑定原任务，重试直接提交并封住连点；可见文字输入切换话题保留草稿，转语音沿用同一字段；默认语音仍按语义判断归属。唤醒词入口 beginWakeDictation 复用同一接收框，但没有按下/松开：语音窗出现又自己关掉就算说完，无字/启动失败/取消都只回执一次 nil，提交归 DesktopVoice 那条链。接收框焦点交接在共享有界准备期内确认后立即唤起豆包，超时记录归属和分段耗时，快捷键前与失败时记录接收框AX/输入法/修饰键事实，并只读观察本进程带标记的修饰键到达；同源转写、组合文字稳定提交、取消及迟到清理共用既有代际与焦点门禁；接收状态用简短标题，具体失败原因仅记日志，不记录正文。
+ * [INPUT]: 接收DesktopVoice新一轮面板所有权和完整自动语音提交，依赖原生小精灵接收框、系统输入焦点、耳机默认/自定义操作与 TaskService。
+ * [OUTPUT]: 唤醒听写焦点超时按录音代际回退，不等待迟到的系统焦点读取；显式恢复选择绑定原任务，重试直接提交并封住连点；可见文字输入切换话题保留草稿，转语音沿用同一字段；默认语音仍按语义判断归属。唤醒词入口标明唤醒来源与豆包听写的区别，beginWakeDictation 复用同一接收框，但没有按下/松开：语音窗出现又自己关掉就算说完，无字/启动失败/取消都只回执一次 nil，提交归 DesktopVoice 那条链。接收框焦点交接在共享有界准备期内确认后立即唤起豆包，超时记录归属和分段耗时，入口拒绝也记录具体状态；快捷键前与失败时记录接收框AX/输入法/修饰键事实，并只读观察本进程带标记的修饰键到达；同源转写、组合文字稳定提交、取消及迟到清理共用既有代际与焦点门禁；接收状态用简短标题，具体失败原因仅记日志，不记录正文。
  * [POS]: Sources 的桌面语音适配层；复用普通语音链路的豆包窗口判断，收尾组合文字后交给 TaskService，不承担语音识别。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -17,7 +17,26 @@ final class SpriteDesktopInput: NSObject, NSTextFieldDelegate {
         return try TaskService.submit(subject: String(Auth.token.prefix(8)), requestId: requestID,
             text: text, context: nil, controlSession: localControlSession)
     }
-    var hasInputInProgress: Bool { recording || routingInput || (panel.desktopMode && !panel.desktopInput.isHidden) }
+    var hasInputInProgress: Bool {
+        recording || routingInput || dictationCancellation != nil ||
+            (inputOpen && (panel.desktopHasMarkedText || !panel.desktopText.isEmpty))
+    }
+
+    // 明确喊名字时允许接替停留的草稿；组合输入、按键录音和派单仍由原入口完成。
+    var wakeDraft: String? {
+        guard !recording, !routingInput, dictationCancellation == nil, !panel.desktopHasMarkedText else { return nil }
+        return inputOpen ? panel.desktopText : ""
+    }
+
+    func beginAutomaticTurn() {
+        guard !recording, !routingInput else { return }
+        captureGeneration += 1
+        showingTask = false
+        preparedInput = false
+        taskId = nil
+        inputContextTaskId = nil
+        inputIntent = .newTask
+    }
     /// 接收框当前正文字数：唤醒豆包时用来挑停顿容忍，不读内容、不做判定。
     var desktopCharacters: Int { panel.desktopText.count }
     /// 叫停一轮唤醒豆包收音（DesktopVoice 侧收尾时调用）；回执在 cancel 里发，这里不重复。
@@ -73,6 +92,8 @@ final class SpriteDesktopInput: NSObject, NSTextFieldDelegate {
         var retried = false
     }
     private var dictationCancellation: DictationCancellation?
+    private var wakeTitle = ""
+    private var captureTitle: String { wakeCompletion == nil ? "正在听" : wakeTitle }
     /// 唤醒词把正文交给豆包时的回执：有字带回文字，没字带回 nil，由 DesktopVoice 决定用本地兜底。
     private var wakeCompletion: ((String?) -> Void)?
     // ---------- 松开等待诊断 ----------
@@ -307,12 +328,19 @@ final class SpriteDesktopInput: NSObject, NSTextFieldDelegate {
     }
     /// 唤醒词把正文交给豆包：走同一个接收框，但不靠按下/松开，靠语音窗自己关判断“说完了”。
     /// 返回 false 表示这轮没接下（锁屏、环境不允许、接收框起不来），调用方直接用本地识别。
-    func beginWakeDictation(completion: @escaping (String?) -> Void) -> Bool {
-        guard environmentAllows(), !LockScreenInput.locked, !recording,
-              dictationCancellation == nil, !routingInput, wakeCompletion == nil else { return false }
-        guard panel.beginDesktopCapture(intent: .newTask, continuing: false) else { return false }
+    func beginWakeDictation(source: String = "", completion: @escaping (String?) -> Void) -> Bool {
+        let rejection = wakeDictationRejection()
+        guard rejection.isEmpty else {
+            voiceLog("sprite wake dictation rejected; reason=\(rejection)")
+            return false
+        }
+        guard panel.beginDesktopCapture(intent: .newTask, continuing: false) else {
+            voiceLog("sprite wake dictation rejected; reason=receiver-unavailable locked=\(LockScreenInput.locked)")
+            return false
+        }
         retireRecordingOwners()
         releaseDiagnostics = nil
+        wakeTitle = source.isEmpty ? "正在听" : source + "唤醒 · 豆包听写"
         wakeCompletion = completion
         preparedInput = false; inputIntent = .newTask; taskId = nil; inputContextTaskId = nil
         captureGeneration += 1
@@ -324,9 +352,25 @@ final class SpriteDesktopInput: NSObject, NSTextFieldDelegate {
         customVoiceKey = nil; customVoiceToggle = false
         panel.useVoicePresentation()
         panel.setDesktopInputContext(intent: .newTask, continuing: false)
-        panel.desktopStatus("准备中")
+        panel.desktopStatus(captureTitle)
+        // AX 查询可能晚于焦点准备期返回。超时先交还本机，finishWake 递增代际拦住迟到按键。
+        DispatchQueue.main.asyncAfter(deadline: .now() + HeadsetVoiceTiming.focusPreparationSeconds) { [weak self] in
+            guard let self, self.captureGeneration == generation, self.recording,
+                  self.wakeCompletion != nil, !self.voiceShortcutRequested else { return }
+            self.prepareVoiceRetry("唤醒听写焦点准备超时")
+        }
         startWhenFocused(generation: generation, beganAt: uptime())
         return true
+    }
+    /// 只报告本轮为何不能接管，不读取或记录正文；状态名用于日志和端到端诊断。
+    private func wakeDictationRejection() -> String {
+        if !environmentAllows() { return "environment" }
+        if LockScreenInput.locked { return "locked" }
+        if recording { return "recording" }
+        if dictationCancellation != nil { return "cancelling" }
+        if routingInput { return "routing" }
+        if wakeCompletion != nil { return "completion-pending" }
+        return ""
     }
     /// 一轮唤醒豆包收尾：只回执一次，之后状态回干净，不把半路迟到的事件带进下一轮。
     private func finishWake(_ text: String?) {
@@ -450,7 +494,6 @@ final class SpriteDesktopInput: NSObject, NSTextFieldDelegate {
                     let elapsed = self.uptime() - beganAt
                     if focusedPID == ProcessInfo.processInfo.processIdentifier, self.panel.desktopInputReady,
                        elapsed <= budget {
-                        self.voiceLog("sprite startup: receiver before shortcut; " + self.panel.desktopVoiceDiagnostics)
                         guard self.option(true) else { self.prepareVoiceRetry("语音快捷键未发出"); return }
                         self.voiceShortcutRequested = true
                         self.triggerAt = Date()
@@ -487,7 +530,7 @@ final class SpriteDesktopInput: NSObject, NSTextFieldDelegate {
     }
     private func prepareVoiceRetry(_ reason: String) {
         if wakeCompletion != nil {
-            voiceLog("sprite wake dictation failed; reason=\(reason); " + panel.desktopVoiceDiagnostics)
+            voiceLog("sprite wake dictation failed; reason=\(reason)")
             finishWake(nil); return
         }
         voiceLog("sprite startup: receiver at failure; " + panel.desktopVoiceDiagnostics)
@@ -568,12 +611,12 @@ final class SpriteDesktopInput: NSObject, NSTextFieldDelegate {
             let text = panel.desktopText
             if !voiceObserved && dictationVisible() {
                 voiceObserved = true
-                if !textObserved { panel.desktopStatus("正在听") }
+                if !textObserved { panel.desktopStatus(captureTitle) }
                 voiceLog(String(format: "sprite startup: dictation window observed %.0f ms after Option", Date().timeIntervalSince(triggerAt) * 1000))
             }
             if !textObserved && text != voiceOriginalText && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 textObserved = true
-                panel.desktopStatus("正在听")
+                panel.desktopStatus(captureTitle)
                 let elapsed = triggerUptime.map { (uptime() - $0) * 1000 } ?? 0
                 voiceLog(String(format: "sprite transcription received %.0f ms after Option; chars=%d marked=%@", elapsed, text.utf16.count, String(panel.desktopHasMarkedText)))
             }

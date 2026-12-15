@@ -1,5 +1,5 @@
 """
-[INPUT]: 控制台真实页面与隔离 HTTP 存储替身、Playwright。
+[INPUT]: 分区深链、控制台真实页面与隔离 HTTP 存储替身、Playwright。
 [OUTPUT]: 单击删除全局/专属快捷键、最后一项清空、刷新持久与失败恢复验证。
 [POS]: 不修改用户配置或发送桌面按键的交互回归。
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -28,7 +28,7 @@ with sync_playwright() as p:
   if f.is_file():return r.fulfill(body=f.read_bytes(),content_type=mimetypes.guess_type(str(f))[0] or 'text/plain')
   return r.fulfill(status=404,body='')
  page.route('**/*',route)
- page.goto('http://localhost:47899/console.html',wait_until='networkidle')
+ page.goto('http://localhost:47899/console.html#apps-card',wait_until='networkidle')
  page.locator('#scList [data-act="remove"]').click()
  page.wait_for_function('document.querySelector("#scList").children.length===0')
  assert state['shortcuts']==[] and writes.count('/api/shortcuts')==1

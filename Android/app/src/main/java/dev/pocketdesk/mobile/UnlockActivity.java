@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 原生界面、ZXing 本机扫码、AndroidKeyStore 与 BiometricPrompt、LocalClient。
- * [OUTPUT]: 局域网配对、核对确认、状态刷新与用户逐次授权解锁；按未配对、待确认、已连接分阶段显示，扫码拒绝与失败可原地恢复。
+ * [OUTPUT]: 局域网配对、核对确认、状态刷新与用户逐次授权解锁；已核实解锁后仅在本人看过小 E 原句并点击继续时提交一次性决定；按未配对、待确认、已连接分阶段显示，扫码拒绝与失败可原地恢复。
  * [POS]: 工作台的可选快捷解锁页面；不后台常驻、不记录敏感载荷、不自动执行或重试解锁。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -33,6 +33,7 @@ public final class UnlockActivity extends NativePage {
     private CancellationSignal authentication;
     private boolean authenticating;
     private String temporaryAlias;
+    private AlertDialog voiceDialog;
     private android.content.SharedPreferences preferences;
 
     @Override protected String pageTitle() { return "快捷解锁"; }
@@ -246,7 +247,7 @@ public final class UnlockActivity extends NativePage {
     private void unlock() {
         if (device == null || busy) return;
         JSONObject snapshot = device; working("请求本次解锁授权…");
-        request(() -> LocalClient.post(snapshot, "challenge", authBody(snapshot)), challenge -> {
+        request(() -> LocalClient.post(snapshot, "challenge", authBody(snapshot).put("reviewVoice", true)), challenge -> {
             String requestId = challenge.getString("requestId");
             byte[] message = Pairing.message("unlock", requestId, challenge.getString("challenge"), snapshot.getString("credentialId"));
             status.setText("请完成手机系统验证，仅授权本次解锁。");
@@ -257,9 +258,47 @@ public final class UnlockActivity extends NativePage {
                     if (!requestId.equals(response.getString("requestId"))) throw new Exception("解锁回执不匹配");
                     idle(); String outcome = response.getString("outcome");
                     status.setText(response.optString("detail", outcome.equals("unlocked") ? "电脑已解锁。" : "未能确认解锁，请检查电脑。"));
-                    if(outcome.equals("unlocked") && returnOnSuccess)finish();
+                    if (!outcome.equals("unlocked")) return;
+                    if (reviewVoice(response, decision -> sendDecision(snapshot, response.optJSONObject("voiceReview"), decision))) return;
+                    if (returnOnSuccess) finish();
                 });
             });
+        });
+    }
+    // ---- 仅在已认证的解锁回执中审阅原句，不落盘、不在返回前台时重放 ----
+    boolean reviewVoice(JSONObject result, TextAction choose) {
+        JSONObject review = result.optJSONObject("voiceReview");
+        if (!"unlocked".equals(result.optString("outcome")) || review == null ||
+            review.optString("ticket").isEmpty() || review.optString("text").trim().isEmpty()) return false;
+        working("电脑已解锁。请核对小 E 听到的指令。");
+        int current = generation;
+        voiceDialog = new AlertDialog.Builder(this)
+            .setTitle("继续这条小 E 指令？")
+            .setMessage(review.optString("text"))
+            .setPositiveButton("继续执行", (d, which) -> {
+                if (current == generation) choose.accept("continue");
+            })
+            .setNegativeButton("仅解锁", (d, which) -> {
+                if (current == generation) choose.accept("cancel");
+            })
+            .setOnCancelListener(d -> { if (current == generation) choose.accept("cancel"); })
+            .setOnDismissListener(d -> { if (voiceDialog == d) voiceDialog = null; })
+            .create();
+        voiceDialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        voiceDialog.show();
+        voiceDialog.getButton(AlertDialog.BUTTON_POSITIVE).setFilterTouchesWhenObscured(true);
+        return true;
+    }
+
+    private void sendDecision(JSONObject snapshot, JSONObject review, String decision) {
+        boolean resume = "continue".equals(decision);
+        working(resume ? "正在确认继续…" : "正在取消指令…");
+        request(() -> LocalClient.post(snapshot, "voice-decision", authBody(snapshot)
+            .put("ticket", review.getString("ticket")).put("decision", decision)), response -> {
+            idle();
+            if (!response.optBoolean("accepted")) throw new Exception("电脑未确认本次选择，请检查任务状态。");
+            status.setText(resume ? "电脑已接收继续请求，请以小 E 的执行结果为准。" : "电脑已解锁，未继续这条指令。");
+            if (returnOnSuccess) finish();
         });
     }
     interface Signed { void accept(byte[] signature) throws Exception; }
@@ -296,6 +335,12 @@ public final class UnlockActivity extends NativePage {
         // 系统设备密码界面可能覆盖 Activity；此时保留 CryptoObject，系统取消会回调失败。
         if (authenticating) return;
         generation++;
+        if (voiceDialog != null) {
+            voiceDialog.dismiss();
+            voiceDialog = null;
+            idle();
+            status.setText("已退出指令确认，不会自动继续。");
+        }
         if (authentication != null) authentication.cancel();
         if (busy) { idle(); status.setText("操作已中断；如果请求已发出，请检查电脑状态，不会自动重试。"); }
     }

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 真实DesktopVoice草稿提交/私有存储与任务/锁屏替身；临时只读目录制造清理失败。
- * [OUTPUT]: 锁屏短句无声纹依赖且单次提交；追问念出问题与候选、念完前的声音不当回答、8秒内免唤醒回答接回原任务且不另开、窗口过期不接；验证字幕修订不重唤醒、新呼叫保留旧半句而不提交、播报可打断、旧输入队列及故障去重；固定口令仍单次提交；豆包接管时正文不用、转交给它，它没接上就回落到本地并行听到的那份且剥掉唤醒名，它出字也剥。
+ * [OUTPUT]: 本机首字即时显示与输入法优先权、重喊中断旧听写且迟到回调不重发；锁屏短句无声纹依赖且单次提交；追问念出问题与候选、念完前的声音不当回答、8秒内免唤醒回答接回原任务且不另开、窗口过期不接；验证字幕修订不重唤醒、新呼叫保留旧半句而不提交、播报可打断、旧输入队列及故障去重；固定口令仍单次提交；豆包接管时正文不用、转交给它，它没接上就回落到本地并行听到的那份且剥掉唤醒名，它出字也剥；板端唤醒后正文经虚拟输入交给豆包，豆包收尾期间的板端静默不取消听写，收尾后归还默认输入；多来源唤醒后只消费触发来源，另一来源不进桥、不延长收尾，下一轮可切换来源。
  * [POS]: 自动语音接收与草稿持久化故障回归；不启动蓝牙、识别或实际用户任务。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -339,15 +339,131 @@ func accept(_ text: String) -> Bool { TaskService.lockedSubmissions.contains(tex
         named.testAdvance(to: 610); named.testAdvance(to: 613)
         precondition(writes == before + 1 && submitted.last == "开灯", "本地兜底剥掉唤醒名后仍按原话派单")
 
+        let rewakeDuringDictation = DesktopVoice()
+        rewakeDuringDictation.submitUnlocked = submit
+        rewakeDuringDictation.dictationAvailable = { true }
+        rewakeDuringDictation.dictationBegin = { true }
+        var turns = 0
+        rewakeDuringDictation.beginTurn = { turns += 1 }
+        before = writes
+        rewakeDuringDictation.testReceive("小艺", at: 620)
+        rewakeDuringDictation.testAdvance(to: 620.7)
+        rewakeDuringDictation.testReceive("小艺，旧半句", at: 621)
+        rewakeDuringDictation.testReceive("小艺，旧半句，小艺，投屏全屏", at: 622)
+        rewakeDuringDictation.finishDictation("迟到的旧半句")
+        rewakeDuringDictation.testAdvance(to: 627)
+        rewakeDuringDictation.testAdvance(to: 630)
+        precondition(turns == 2 && writes == before + 1 && submitted.last == "投屏全屏", "重喊只执行新指令")
+
+        let stale = DesktopVoice()
+        stale.submitUnlocked = submit
+        stale.canWake = { false }
+        stale.wakeDraft = { "尚未提交的输入" }
+        before = writes
+        stale.testReceive("小艺，投屏全屏", at: 640)
+        stale.testAdvance(to: 645)
+        stale.testAdvance(to: 648)
+        precondition(writes == before + 1 && submitted.last == "投屏全屏")
+        precondition(DesktopVoiceSettings.parked().contains("尚未提交的输入"))
+
         let dictatedAgain = DesktopVoice(); dictatedAgain.submitUnlocked = submit
         dictatedAgain.dictationAvailable = { true }
         dictatedAgain.dictationBegin = { true }
         before = writes
         dictatedAgain.testReceive("小E", at: 400)
         dictatedAgain.testAdvance(to: 400.7)
-        dictatedAgain.testReceive("开个会", at: 401)
+        var previews: [String] = []
+        dictatedAgain.refreshDictationSubtitle = { [weak dictatedAgain] in previews.append(dictatedAgain?.localSubtitle ?? "") }
+        dictatedAgain.testReceive("小E开个会", at: 401)
+        precondition(previews == ["开个会"] && writes == before)
+        dictatedAgain.dictationCharacters = { 2 }
+        dictatedAgain.testAdvance(to: 401.1)
+        precondition(dictatedAgain.localSubtitle.isEmpty)
+        dictatedAgain.dictationCharacters = { 0 }
+        dictatedAgain.testReceive("小E开个会议", at: 401.2)
+        precondition(previews.count == 1 && dictatedAgain.localSubtitle.isEmpty)
         dictatedAgain.finishDictation("把明天的周会推迟到下午三点")
         precondition(writes == before + 1, "豆包出字就按它派单")
+
+        // 板端只用本机识别唤醒；名字之后的正文经 BlackHole 交给豆包，结束后必须归还默认输入。
+        var boardBegins = 0
+        let boardHandoff = DesktopVoice(); boardHandoff.submitUnlocked = submit
+        boardHandoff.dictationAvailable = { true }
+        boardHandoff.dictationBegin = { boardBegins += 1; return true }
+        boardHandoff.testBoardBridgeStart = { true }
+        boardHandoff.testBoard([0.2], at: 450)
+        boardHandoff.testReceive("小艺", at: 450.1)
+        boardHandoff.testAdvance(to: 450.8)
+        precondition(boardBegins == 1, "板端唤醒后正文交给豆包")
+        boardHandoff.testBoard([0.2], at: 451)
+        boardHandoff.testReceive("打开影视投屏", at: 451.1)
+        boardHandoff.testAdvance(to: 452.5)
+        let boardWaiting = boardHandoff.snapshot()["dictation"] as? [String: Any]
+        precondition(boardWaiting?["active"] as? Bool == true && boardHandoff.testBoardBridgeStops == 0,
+                     "板端说完后的静默不能抢在豆包收尾前取消听写")
+        boardHandoff.finishDictation("打开影视投屏")
+        precondition(boardHandoff.testBoardBridgeStops == 1, "豆包收尾后归还默认输入")
+        precondition(writes == before + 2 && submitted.last == "打开影视投屏", "板端正文按豆包结果派单")
+
+        // 板端底噪会持续刷新声学时钟，不能因此永不交接；豆包启动时补写预滚，
+        // 保住约一秒短停顿里已经说出的命令。
+        var preRollBegins = 0
+        let preRoll = DesktopVoice(); preRoll.submitUnlocked = submit
+        preRoll.dictationAvailable = { true }
+        preRoll.dictationBegin = { preRollBegins += 1; return true }
+        preRoll.testBoardBridgeStart = { true }
+        preRoll.testBoard([0.1], at: 700)
+        preRoll.testReceive("小艺", at: 700.1)
+        preRoll.testBoard([0.01], at: 700.4)
+        preRoll.testBoard([0.3], at: 700.6)
+        preRoll.testAdvance(to: 700.7)
+        precondition(preRollBegins == 1, "持续底噪不阻止板端正文交给豆包")
+        precondition(preRoll.testBoardBridgeAppends.flatMap { $0 }.contains(0.3),
+                     "豆包启动时补写停顿前已经说出的板端命令")
+        preRoll.testBoardBridgePendingSeconds = 2
+        var delayedFinish = 0
+        preRoll.dictationFinishTurn = { delayedFinish += 1 }
+        preRoll.testReceive("打开影视投屏", at: 701)
+        preRoll.testAdvance(to: 704.5)
+        precondition(delayedFinish == 0, "桥内待播放声音没播完不能替豆包松手")
+        preRoll.testBoardBridgePendingSeconds = 0
+        preRoll.testAdvance(to: 707)
+        precondition(delayedFinish == 1, "桥内声音播完后才按停顿替豆包松手")
+        preRoll.finishDictation("打开影视投屏")
+
+        // 唤醒后锁定触发来源：另一块板端的底噪既不进桥，也不延长本轮收尾；下一轮可改用新来源。
+        var isolatedBegins = 0
+        let isolated = DesktopVoice(); isolated.submitUnlocked = submit
+        isolated.dictationAvailable = { true }
+        isolated.dictationBegin = { isolatedBegins += 1; return true }
+        isolated.testBoardBridgeStart = { true }
+        isolated.testBoard([0.01], at: 800, source: "second-board")
+        isolated.testBoard([0.2], at: 800.05, source: "first-board")
+        isolated.testReceive("小艺", at: 800.1)
+        isolated.testAdvance(to: 800.8)
+        precondition(isolatedBegins == 1, "峰值更高的来源触发本轮唤醒")
+        isolated.testBoard([0.9], at: 801, source: "second-board")
+        isolated.testBoard([0.3], at: 801.1, source: "first-board")
+        isolated.testReceive("打开影视投屏", at: 801.2)
+        let firstBridge = isolated.testBoardBridgeAppends.flatMap { $0 }
+        precondition(firstBridge.contains(0.3) && !firstBridge.contains(0.01) && !firstBridge.contains(0.9),
+                     "桥只接收触发本轮唤醒的来源")
+        var isolatedFinishes = 0
+        isolated.dictationFinishTurn = { isolatedFinishes += 1 }
+        isolated.testBoard([0.9], at: 803, source: "second-board")
+        isolated.testBoard([0.9], at: 804, source: "second-board")
+        isolated.testAdvance(to: 807.5)
+        precondition(isolatedFinishes == 1, "另一来源的持续底噪不延长本轮收尾")
+        isolated.finishDictation("打开影视投屏")
+        let firstRoundAppends = isolated.testBoardBridgeAppends.count
+        isolated.testBoard([0.5], at: 810, source: "second-board")
+        isolated.testReceive("小艺", at: 810.1)
+        isolated.testAdvance(to: 810.8)
+        precondition(isolatedBegins == 2, "下一轮允许切换唤醒来源")
+        let secondBridge = isolated.testBoardBridgeAppends.dropFirst(firstRoundAppends).flatMap { $0 }
+        precondition(secondBridge.contains(0.5) && !secondBridge.contains(0.2),
+                     "新轮只补写新触发来源的预滚")
+        isolated.finishDictation("关闭影视投屏")
 
         let unavailable = DesktopVoice(); unavailable.submitUnlocked = submit
         unavailable.dictationAvailable = { false }

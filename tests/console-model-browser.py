@@ -1,5 +1,5 @@
 """
-[INPUT]: 完整控制台静态资源、两家独立模型服务的隔离 HTTP 替身与 Playwright。
+[INPUT]: 分区深链、完整控制台静态资源、两家独立模型服务的隔离 HTTP 替身与 Playwright。
 [OUTPUT]: 验证服务商切换/持久列表、仅保存与保存启用、凭证身份隔离、草稿/移除保护和窄屏双主题。
 [POS]: 多服务商模型配置的真实 DOM 与布局回归；所有请求截留，不读取生产配置、不调用真实模型或修改电脑设置。
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -166,7 +166,7 @@ with sync_playwright() as playwright:
                 assert item[field] in text, field
 
     page.route('**/*', route)
-    page.goto('http://127.0.0.1:47899/console.html', wait_until='networkidle')
+    page.goto('http://127.0.0.1:47899/console.html#modelSettings', wait_until='networkidle')
     assert page.locator('#mProviders .model-service').count() == 2
     assert_profiles(PROVIDERS)
     assert not page.locator('#mApiConfig').is_visible()

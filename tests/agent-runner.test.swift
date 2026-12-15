@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 注入 AgentRunner 的模型/打开/项目导航/派单与飞书 CLI 替身，TaskStore 使用临时目录；包含 WorkBuddy AX 状态与占位文本的兼容性样本。
- * [OUTPUT]: 飞书工具回归验证口述机器人称呼原词补查与单次回执收尾、mentions 字符串数组契约、群内真实 @ 的发送路由、无效提及与控制权失效拒绝。
+ * [OUTPUT]: 手机许可暂停当前工具、取消与失权不续跑；格力未发送与待核对分开，单句打开无回执不得成功；飞书工具回归验证口述机器人称呼原词补查与单次回执收尾、mentions 字符串数组契约、群内真实 @ 的发送路由、无效提及与控制权失效拒绝。
  *           验证 Codex 真实口述的复合打开与派单、同批/跨轮接续、未派单不能口头成功，以及待选择后回放原目标、正文与条件；输出提示约束简洁中文且不暴露工具 JSON。
  *           验证 WorkBuddy/ZCode 指定项目打开的专属路由、遗漏纠正、实际列表续轮、普通打开与正文隔离及租约拒绝；复合打开/派单覆盖同批和跨轮接续、完整正文、遗漏项目拒绝和未派单不能成功； 验证派单回执直接收尾、待核对不报失败及同批后续调用不执行； 覆盖桌面动作参数/去重、输入选区与焦点保护；覆盖锁屏工具发现、执行回执、无效参数、租约与同批去重；验证直接执行无确认、工具串行、租约失效拦截、派单失败不冒充成功、目标匹配（含 Codex 包身份别名和歧义拒绝）、新建页面证据、正文深链编码及并发派单原子去重。
  * [POS]: Agent 工具循环的无桌面副作用回归，不联网、不打开真实应用、不发消息。
@@ -17,6 +17,10 @@ import Foundation
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         TaskStore.resetCache(directory: directory)
         defer { try? FileManager.default.removeItem(at: directory) }
+        let missing = AgentRunner.cardGreeOutcome(.unknown("没有回执"))
+        assert(missing.needsInput && missing.recovery?.kind == .unconfirmed)
+        assert(AgentRunner.cardGreeOutcome(.failed("离线")).content == nil)
+        assert(AgentRunner.cardGreeOutcome(.sent("已发射")).content == "已发射")
         let config = ModelConfig(baseURL: "https://invalid.test", model: "test", apiKey: "test")
         // 使用已安装的真实 UU 包只读解析，不启动应用。
         if FileManager.default.fileExists(atPath: "/Applications/UURemote.app") {
@@ -52,6 +56,49 @@ import Foundation
         AgentRunner.readBookmarks = savedRead
         AgentRunner.openBookmark = savedOpenBookmark
         opened.removeAll()
+
+        do {
+            var task = try TaskStore.claim(subject: "test", requestId: UUID().uuidString, text: "打开未安装的测试目标XYZ", context: nil)
+            task.status = .running
+            try TaskStore.save(task)
+            AgentRunner.sendModel = { _, _, _, _, done in done(.success(ModelTurn(content: "打开了。"))) }
+            var result: AgentRunner.Outcome?
+            AgentRunner.run(config: config, task: task) { result = $0 }
+            assert(result?.error != nil && result?.content == nil)
+        }
+
+        // ---- 复合指令只暂停桌面步骤，不能重发上一项，也不能凭解锁单独继续 ----
+        for choice in ["continue", "cancel", "revoked"] {
+            var task = try TaskStore.claim(subject: "test", requestId: UUID().uuidString, text: "先搜索再打开", context: nil)
+            task.status = .running
+            try TaskStore.save(task)
+            var approved = false, allowed = true, turns = 0, searches = 0
+            var resume: ((Bool) -> Void)?
+            var result: AgentRunner.Outcome?
+            let savedSearch = AgentRunner.searchWeb
+            AgentRunner.searchWeb = { _, done in searches += 1; done("找到日历") }
+            AgentRunner.canControl = { _ in allowed }
+            AgentRunner.lockedToolRefusal = { _, name in name == "open_app" && !approved ? "请解锁" : nil }
+            AgentRunner.waitForPhone = { id, done in assert(id == task.id); resume = done; return true }
+            AgentRunner.sendModel = { _, _, _, _, done in
+                turns += 1
+                let calls: [[String: Any]] = [
+                    ["id":"a", "type":"function", "function":["name":"search_web", "arguments":#"{"query":"日历"}"#]],
+                    ["id":"b", "type":"function", "function":["name":"open_app", "arguments":#"{"app":"日历"}"#]]]
+                if turns == 1 { done(.success(ModelTurn(toolCalls: calls, rawMessage: ["role":"assistant", "tool_calls":calls]))) }
+                else { done(.success(ModelTurn(content: "完成"))) }
+            }
+            AgentRunner.run(config: config, task: task) { result = $0 }
+            assert(resume != nil && searches == 1 && result == nil && opened.isEmpty)
+            approved = choice != "cancel"; allowed = choice != "revoked"
+            resume?(approved)
+            assert(searches == 1 && result != nil)
+            assert(choice == "continue" ? opened.count == 1 && turns == 2 : opened.isEmpty && turns == 1 && result?.needsInput == true)
+            opened.removeAll()
+            AgentRunner.lockedToolRefusal = { _, _ in nil }
+            AgentRunner.waitForPhone = { _, _ in false }
+            AgentRunner.searchWeb = savedSearch
+        }
 
         func run(_ tool: String, _ arguments: String, allowed: Bool = true, dispatchFailure: Bool = false, dispatchUnconfirmed: Bool = false, expectedMode: AgentConversationMode = .newTask, lockResult: Result<ExecutionFeedback, ShortcutError> = .success(.delivered("电脑已锁屏。")), extraLockCall: Bool = false, desktopResult: Result<ExecutionFeedback, ShortcutError> = .success(.delivered("已操作。")), fallbackOpen: Bool = false, fallbackWebsite: Bool = false) throws -> AgentRunner.Outcome {
             var task = try TaskStore.claim(subject: "test", requestId: UUID().uuidString, text: "测试指令", context: nil)

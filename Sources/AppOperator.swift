@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 AppKit 的 NSWorkspace 与 Foundation；消费工作台目标配置并扫描标准应用目录解析本地化名字。
- * [OUTPUT]: 对外提供 AppOperator.resolve（应用名 → 已安装 .app 包路径+显示名），exactOnly 仅接受准确配置名、包身份与已有别名；准确名称优先、重复口述名称回退与 COE→Cue 别名；Codex 按真实包身份识别安装名 ChatGPT；AppOperator.open 启动 .app。
+ * [OUTPUT]: 对外提供 AppOperator.resolve（应用名 → 已安装 .app 包路径+显示名），exactOnly 仅接受准确配置名、包身份与已有别名；准确名称优先、重复口述名称回退与 COE→Cue 别名、瓜子影视按 Guazi Media 包标识精确匹配；Codex 按真实包身份识别安装名 ChatGPT；AppOperator.open 启动 .app。
  * [POS]: Sources 的「打开应用」执行器（路径 B）；与 BrowserOperator（路径 A 开网页）对称，
  *        明确打开请求经执行时租约核验后调用，不重复弹确认。
  *        tt-bridge（CC BY-NC）只覆盖浏览器、不启动应用，因此本能力由原生 API 自研，未嵌入其代码。
@@ -20,6 +20,7 @@ enum AppOperator {
 
     /// 中文名 → 包名/标识符关键字。模型常拿到「飞书」这类中文，而本机包名是 Lark/Feishu。
     private static let alias: [String: [String]] = [
+        "瓜子影视": ["com.qinghai.desktop.mediaPlayer"],
         "codex": ["com.openai.codex"],
         "chatgpt": ["com.openai.chat", "com.openai.codex"],
         "coe": ["cue", "ai.manus.agents"],
@@ -126,6 +127,7 @@ enum AppOperator {
                     let aliasExact = candidates.contains { keywords.dropFirst().contains($0) }
                     let partial = candidates.contains { $0.contains(query) }
                     let aliasPartial = candidates.contains { candidate in keywords.dropFirst().contains { candidate.contains($0) } }
+                    if query == "瓜子影视", bundle.bundleIdentifier != alias[query]?.first { continue }
                     let score = exact ? 4 : aliasExact ? 3 : partial ? 2 : aliasPartial ? 1 : 0
                     if score >= (exactOnly ? 3 : 1) { matches[appURL.path] = (display, score) }
                 }

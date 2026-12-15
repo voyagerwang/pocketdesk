@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖耳机专用的应用归属核验、豆包面板、目标框转写与默认/自定义录音拥有者结束回执；原生直通观察仅在语义租约未接管时使用。
- * [OUTPUT]: 提供普通语音会话与已准备接收框回执，最终转写及一次 Enter 均核原 PID/编辑器；双击不能借新输入框发送；启动记录归属来源/拒绝环境而不记录正文，零额外等待仍需文字稳定。
+ * [INPUT]: 依赖耳机专用的应用归属核验、豆包面板、当前输入源及目标框转写与默认/自定义录音拥有者结束回执；原生直通观察仅在语义租约未接管时使用。
+ * [OUTPUT]: 提供普通语音会话与已准备接收框回执，最终转写及一次 Enter 均核原 PID/编辑器；双击不能借新输入框发送；在豆包 Option 到达前通知 DesktopVoice 让出麦克风；启动记录归属来源/拒绝环境而不记录正文，零额外等待仍需文字稳定。
  * [POS]: Sources 的普通耳机语音发送层；自动结束由录音拥有者执行，此处只核验和发送。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -192,8 +192,16 @@ final class HeadsetController: NSObject {
             if let tap { CGEvent.tapEnable(tap:tap,enable:true) }
             cancelSession("event tap interrupted"); return Unmanaged.passUnretained(event)
         }
-        if event.getIntegerValueField(.eventSourceUserData) == HeadsetMarker { return Unmanaged.passUnretained(event) }
         let key = event.getIntegerValueField(.keyboardEventKeycode)
+        if type == .flagsChanged, key == 58 || key == 61 {
+            let side: UInt64 = key == 58 ? 0x20 : 0x40
+            let down = event.flags.contains(.maskAlternate) && event.flags.rawValue & side != 0
+            let otherModifiers = CGEventFlags.maskCommand.rawValue | CGEventFlags.maskControl.rawValue | CGEventFlags.maskShift.rawValue
+            if !down || event.flags.rawValue & otherModifiers == 0 {
+                DesktopVoice.shared.dictationShortcut(down: down, selected: { VoiceInputGuide.doubaoSelected })
+            }
+        }
+        if event.getIntegerValueField(.eventSourceUserData) == HeadsetMarker { return Unmanaged.passUnretained(event) }
         if session != nil || voicePreparation != nil {
             let pid = event.getIntegerValueField(.eventSourceUnixProcessID)
             if type == .leftMouseDown || type == .rightMouseDown ||

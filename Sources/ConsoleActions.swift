@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 本机请求边界、UnlockCoordinator/NativeHTTP/凭据门面、系统文件选择器与文件快照。
+ * [INPUT]: 注入统一投屏窗口入口，接入 PhoneImport 本机 USB 导入，本机请求边界、UnlockCoordinator/NativeHTTP/凭据门面、系统文件选择器与文件快照。
  * [OUTPUT]: 本机网页文件选择与分块拖放发送、快捷解锁与显式钥匙串授权检查；Host/Origin/自定义头限制写入，密码不回传，授权仅限已解锁电脑。
  * [POS]: 控制台操作适配层，与手机远控和原生签名解锁路由隔离；所有 AppKit 操作交主线程。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -10,11 +10,13 @@ final class ConsoleActions {
     private let coordinator: UnlockCoordinator
     private let native: UnlockNativeHTTP
     private let configured: () -> Bool
+    private let showCasting: (() -> Void)?
     private let isLocked: () -> Bool
     private let queue = DispatchQueue(label: "dev.voicedeck.console-actions")
     private let fileUpload = ConsoleFileUpload()
     private var pair: [String: Any]?
-    init(coordinator: UnlockCoordinator, native: UnlockNativeHTTP, configured: @escaping () -> Bool, isLocked: @escaping () -> Bool = { LockScreenInput.locked }) {
+    init(coordinator: UnlockCoordinator, native: UnlockNativeHTTP, configured: @escaping () -> Bool, isLocked: @escaping () -> Bool = { LockScreenInput.locked }, showCasting: (() -> Void)? = nil) {
+        self.showCasting = showCasting
         self.coordinator = coordinator; self.native = native; self.configured = configured; self.isLocked = isLocked
         let previous = native.onPairingCode
         native.onPairingCode = { [weak self] code, id in
@@ -44,6 +46,27 @@ final class ConsoleActions {
             if method == "GET", path == "/api/console/unlock" { reply(200, snapshot()); return }
             guard method == "POST", let input = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
                 reply(400, ["error": "请求格式无效。"]); return
+            }
+            if path == "/api/console/casting" {
+                guard let showCasting else { reply(422,["error":"投屏组件不可用"]); return }
+                DispatchQueue.main.async { [self] in
+                    guard !isLocked() else { reply(403,["error":"请先解锁电脑"]); return }
+                    showCasting()
+                    reply(200,["ok":true])
+                }
+                return
+            }
+            if path == "/api/console/files/import" {
+                #if canImport(PhoneMTP)
+                DispatchQueue.main.async {
+                    guard !LockScreenInput.locked else { reply(403,["error":"请先解锁电脑"]); return }
+                    PhoneImport.shared.openPanel()
+                    reply(200,["ok":true])
+                }
+                #else
+                reply(422,["error":"当前构建未包含 USB 导入组件"])
+                #endif
+                return
             }
             if path == "/api/console/files/pick" {
                 DispatchQueue.main.async { PhoneFilePicker.shared.presentPicker { reply($0["error"] == nil ? 200 : 422, $0) } }; return

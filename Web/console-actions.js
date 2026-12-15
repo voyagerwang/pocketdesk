@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 本机 /api/console 的文件与解锁接口，控制台的操作卡片。
- * [OUTPUT]: 对voice设置共享本机JSON请求封装；网页内文件选择与分块拖放/待收状态、密码配置、显式钥匙串授权检查、开关、二维码核对与设备撤销；密码不持久化、不回填。
+ * [OUTPUT]: 共用本机面板启动器，以地址片段切换分区并保留表单，USB 操作只打开本机面板；对voice设置共享本机JSON请求封装；网页内文件选择与分块拖放/待收状态、密码配置、显式钥匙串授权检查、开关、二维码核对与设备撤销；密码不持久化、不回填。
  * [POS]: 独立闭包管理常用电脑操作，避免与应用/模型设置的保存函数冲突。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -17,6 +17,43 @@
     return result;
   }
   window.pocketdeskConsoleRequest = request;
+  const navigation = document.querySelector('.desk-nav');
+  function showSection() {
+    const target = $(location.hash.slice(1))?.closest('[data-area]');
+    const active = target?.dataset.area || 'home';
+    document.querySelectorAll('main > [data-area]').forEach(card => {
+      card.classList.toggle('off-page', card.dataset.area !== active);
+    });
+    for (const link of navigation.children) {
+      if (link.dataset.page === active) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    }
+    $('device-menu').open = false;
+    if (target && !Array.from(navigation.children).some(link => link.hash === location.hash)) {
+      target.scrollIntoView({ block: 'start' });
+    } else window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', showSection);
+  navigation.addEventListener('click', event => {
+    const link = event.target.closest('a');
+    if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (link.hash !== location.hash) history.pushState(null, '', link.hash);
+    showSection();
+  });
+  showSection();
+  function bindPanel(button, status, path, opened) {
+    $(button).addEventListener('click', async () => {
+      $(button).disabled = true;
+      try {
+        await request(path, {});
+        message(status, opened);
+      } catch (error) { message(status, error.message, true); }
+      finally { $(button).disabled = false; }
+    });
+  }
+  bindPanel('usbImport', 'usbStatus', 'files/import', '请在 PocketDesk 窗口中选择导入范围。');
+  bindPanel('castOpen', 'castStatus', 'casting', '已打开 PocketDesk 投屏面板。');
   function message(id, text, error = false) { $(id).textContent = text; $(id).classList.toggle('action-error', error); }
   function renderFiles(files) {
     const box = $('sendFileList'); box.replaceChildren();

@@ -1,7 +1,7 @@
 /**
  * [INPUT]: 依赖应用页面语义、AppKit AX、TargetWindowLocator 与 PointerExecutor；租约和焦点约束每次导航、输入与发送。
  * [OUTPUT]: 提供指定窗口的有界AX快照（首次自动请求 Electron 的手动辅助功能树）、唯一新建入口与新页空框核验、物理编辑器焦点绑定及发送前全文核验；共享真实矩形左右键点击，语义提交一次后核验实际接收，未知结果不重发。
- * [POS]: 应用新建适配的共享机制；WorkBuddy草稿隔离由AgentWorkBuddyNewTask决定，项目选择由AgentWorkspaceComposer决定；此层只允许向已核验的新空框写入，Codex仍使用官方预填深链。
+ * [POS]: 应用新建适配的共享机制；WorkBuddy草稿隔离由AgentWorkBuddyNewTask决定，Codex的深链和策略就绪由CodexNavigator核验；共享提交只使用已绑定的编辑器。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 import AppKit
@@ -263,20 +263,8 @@ enum AgentTaskComposer {
             return
         }
         if profile == .codex {
-            guard let url = AgentAppProfile.codexURL(text: text), let path = target.path else {
-                completion(.failure(.init(message: "新建任务：Codex 应用路径不可用。"))); return
-            }
-            DispatchQueue.main.async {
-                guard authorized() else { completion(.failure(.init(message: "新建任务：控制权已失效。"))); return }
-                NSWorkspace.shared.open([url], withApplicationAt: URL(fileURLWithPath: path),
-                    configuration: NSWorkspace.OpenConfiguration()) { _, error in
-                    guard error == nil else {
-                        completion(.failure(.init(message: "新建任务：Codex 新任务链接未能打开。"))); return
-                    }
-                    queue.async { verify(profile: profile, pid: pid, text: text, beforeLabels: [],
-                                         pointer: pointer, authorized: authorized, completion: completion) }
-                }
-            }
+            CodexNavigator.prepareNew(target: target, pid: pid, text: text, pointer: pointer,
+                authorized: authorized, completion: completion)
             return
         }
         queue.async {
@@ -313,7 +301,7 @@ enum AgentTaskComposer {
                 press(button.element, pid: pid, pointer: pointer, authorized: authorized) { success in
                     guard success else { completion(.failure(.init(message: "新建任务：新建入口未能点击，未输入正文。"))); return }
                     queue.async {
-                        verify(profile: profile, pid: pid, text: text, beforeLabels: Set(before.map(\.label)),
+                        verify(profile: profile, pid: pid, beforeLabels: Set(before.map(\.label)),
                                pointer: pointer, authorized: authorized, completion: completion)
                     }
                 }
@@ -500,26 +488,22 @@ enum AgentTaskComposer {
         return snapshot.contains { $0.role == "AXButton" && $0.enabled && names.contains($0.label) }
     }
 
-    static func verify(profile: AgentAppProfile, pid: pid_t, text: String, beforeLabels: Set<String>,
+    static func verify(profile: AgentAppProfile, pid: pid_t, window: AXUIElement? = nil, beforeLabels: Set<String>,
                                pointer: PointerExecutor?, authorized: @escaping () -> Bool,
                                completion: @escaping (Result<Prepared, AgentComposerFailure>) -> Void) {
         // 只重复观察，不重复点击新建、写入或提交。
         var reason = "未能确认新任务页面与输入框，未输入正文。"
-        let started = ProcessInfo.processInfo.systemUptime
-        let deadline = started + 6
-        var focus = NavigationFocus(deadline: started + navigationFocusGraceSeconds)
+        let deadline = ProcessInfo.processInfo.systemUptime + 6
         while ProcessInfo.processInfo.systemUptime < deadline {
-            if profile == .codex {
-                switch navigationFocus(pid: pid, observer: &focus, authorized: authorized) {
-                case .waiting: Thread.sleep(forTimeInterval: 0.05); continue
-                case .stopped:
-                    completion(.failure(.init(message: "Codex 导航焦点或控制权未核实；正文可能已预填，未发送。"))); return
-                case .ready: break
-                }
-            } else {
-                guard valid(pid, authorized) else { reason = "目标已失去焦点或控制权。"; break }
+            guard valid(pid, authorized) else { reason = "目标已失去焦点或控制权。"; break }
+            var incomplete = false
+            let snapshot = nodes(pid: pid, window: window, prioritizeEditor: AgentWorkspaceComposer.supported(profile)) {
+                _, truncated in incomplete = truncated
             }
-            let snapshot = nodes(pid: pid, prioritizeEditor: profile == .codex || AgentWorkspaceComposer.supported(profile))
+            if window != nil && incomplete {
+                reason = "目标窗口的辅助功能内容尚未读全，未输入正文。"
+                Thread.sleep(forTimeInterval: 0.15); continue
+            }
             let labels = Set(snapshot.map(\.label))
             if profile == .cola && labels.contains("请选择模型") {
                 // 1.5.0 的 coding.modelUnavailableAction：只有会话的模型不可用时页面才出现这个动作。
@@ -529,7 +513,6 @@ enum AgentTaskComposer {
             }
             let composers = AgentWorkspaceComposer.supported(profile) ? emptyNewComposers(profile: profile, snapshot: snapshot) : snapshot.filter { node in
                 guard node.role == "AXTextArea", node.enabled else { return false }
-                if profile == .codex { return node.value == text }
                 return profile.isEmptyComposer(value: node.value, placeholder: node.placeholder)
                     && profile.hasNewPageEvidence(labels: labels,
                         selectedNewTab: newTaskButtons(profile: profile, snapshot: snapshot).contains { $0.selected },
@@ -542,7 +525,7 @@ enum AgentTaskComposer {
                 reason = "新建页面尚未出现可编辑输入框，未输入正文。"
             } else if composers.count > 1 {
                 reason = "新建页面存在多个候选输入框，未输入正文。"
-            } else if !inputs.contains(where: { profile == .codex ? $0.value == text : profile.isEmptyComposer(value: $0.value, placeholder: $0.placeholder) }) {
+            } else if !inputs.contains(where: { profile.isEmptyComposer(value: $0.value, placeholder: $0.placeholder) }) {
                 reason = "输入框内容不可读或已有草稿，未输入正文。"
             } else {
                 reason = "输入框已找到，但新建页签或欢迎页面尚未确认，未输入正文。"
@@ -559,7 +542,7 @@ enum AgentTaskComposer {
                                 detail: "profile=\(profile.rawValue); pressed=\(success); valid=\(valid(pid, authorized)); expectedPID=\(pid); ownerPID=\(InputFocus.focusedApplicationPID().map(String.init) ?? "unknown"); focusResolved=\(focused != nil)")
                             completion(.failure(.init(message: "新建任务页已打开，但未确认撰写框焦点；未提交。"))); return
                         }
-                        completion(.success(.init(element: focused, prefilled: profile == .codex)))
+                        completion(.success(.init(element: focused, prefilled: false)))
                     }
                 }
                 return

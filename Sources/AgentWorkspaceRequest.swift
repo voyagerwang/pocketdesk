@@ -1,6 +1,6 @@
 /**
  * [INPUT]: WorkBuddy/ZCode 专属动作 JSON 与当前项目菜单候选。
- * [OUTPUT]: 固定本地工作空间 list/new/open/send 协议与归一化准确名称匹配；选中证据兼容控件名称/值，空正文、多候选和操作项（包括“不使用工作空间”）不冒充项目。
+ * [OUTPUT]: 固定本地工作空间 list/new/open/send 协议与归一化准确名称匹配；区分明确交给 WorkBuddy 的普通任务与工作空间操作，选中证据兼容控件名称/值。
  * [POS]: 原生项目适配的纯策略，不读桌面或执行输入。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -20,6 +20,13 @@ struct AgentWorkspaceRequest: Codable {
         if key == "workbuddy" || key == "workbody" { return "workbuddy" }
         return key == "zcode" ? key : nil
     }
+    static func isUnscopedWorkBuddyDelegation(_ input: String) -> Bool {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.range(of: #"^(?:请你?|帮我|你)?\s*(?:让|叫|交给)\s*work\s*(?:buddy|body)(?![a-z])\s*\S"#,
+                          options: [.regularExpression, .caseInsensitive]) != nil
+            && text.range(of: #"项目|工作空间|工作区|分组|\bproject\b|\bworkspace\b"#,
+                          options: [.regularExpression, .caseInsensitive]) == nil
+    }
     static func parse(_ text: String) -> Self? {
         guard let data = text.data(using: .utf8),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -35,7 +42,7 @@ struct AgentWorkspaceRequest: Codable {
     }
     static let tool: [String: Any] = ["type": "function", "function": [
         "name": "agent_workspace",
-        "description": "WorkBuddy（Workbody）和 ZCode 的本地工作空间/新任务动作。WorkBuddy 左侧空间里的 PocketDesk、workbench 等是这里的 project，不是协作项目页面。list_projects 打开原生新建页的工作空间选择器读取实际已有项目；new_task 只打开空白新任务页，可指定 project；open_project 选中已有本地工作空间并聚焦空白新任务页；send_task 新建并发送正文，可指定 project。项目按原生菜单准确名称选择，多候选等用户选。不会创建目录、改模型/权限/分支或覆盖旧草稿。只打开不发送；有派任务/发送要求才 send_task。",
+        "description": "WorkBuddy（Workbody）和 ZCode 的本地工作空间/新任务动作。仅用户要查工作空间或明确要求在某个工作空间执行而名称待核实时用 list_projects。普通任务直接用 dispatch_to_app，默认新建，无需先查询项目。new_task 只打开空白新任务页；open_project 选中已有本地工作空间并聚焦；send_task 在指定工作空间新建并发送正文。项目按原生菜单准确名称选择，多候选等用户选。不会创建目录、改模型、权限或分支，也不会覆盖旧草稿。",
         "parameters": ["type": "object", "properties": [
             "app": ["type": "string", "enum": ["WorkBuddy", "Workbody", "ZCode", "Z code"]],
             "action": ["type": "string", "enum": Action.allCases.map(\.rawValue)],

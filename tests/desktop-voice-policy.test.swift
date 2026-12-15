@@ -1,6 +1,6 @@
 /**
- * [INPUT]: EasyInput纯音频协议、唤醒/稳定短口令规则及临时配置目录。
- * [OUTPUT]: 验证畸形帧/会话/序号/ADPCM界限、精确唤醒同句提取、重喊唤醒词、自适应停顿、空结果收尾策略与配置私有持久性；追问/候选/原因/要点的口语挑句与闲聊就地回应。
+ * [INPUT]: EasyInput纯音频协议、唤醒/稳定短口令规则、PhoneCasting 投屏口令解析及临时配置目录。
+ * [OUTPUT]: 通用投屏口令只打开面板，验证在场短问与复合句边界、畸形帧/会话/序号/ADPCM界限、精确唤醒同句提取、重喊唤醒词、自适应停顿、空结果收尾策略与配置私有持久性；验证影视投屏状态查询、口播、全屏及视频/影视/电影接收开关口令（含“功能”后缀）的直达与歧义边界，以及识别重发分段、包含式修订和整句重复只保留一遍；追问/候选/原因/要点的口语挑句与闲聊就地回应。
  * [POS]: 自动语音协议回归；不连接蓝牙、不启动麦克风/识别、不执行用户任务。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -14,6 +14,33 @@ import Darwin
         let parts=DesktopVoiceTurn.wakeParts("小E，帮我记明天开会，小艺，关灯",wake:"小E")
         check(parts.count==2 && parts.last?.before=="帮我记明天开会，" && parts.last?.body=="关灯","新旧正文分离")
         check(DesktopVoiceTurn.wakeParts("这是陈小艺的作品",wake:"小E").isEmpty,"正文人名不误重唤醒")
+        check(PhoneCasting.Command.parse("小E把投屏的播放器全屏", wake: "小E") == .fullscreen, "保留唤醒名的全屏口令直达播放器")
+        check(PhoneCasting.Command.parse("小艺退出投屏全屏", wake: "小E") == .windowed, "唤醒别名不影响退出全屏")
+        check(PhoneCasting.Command.parse("把投屏的播放器全屏", wake: "小E") == .fullscreen, "无唤醒名的全屏口令仍直达")
+        check(PhoneCasting.Command.parse("小艺，影视投屏打开了吗？", wake: "小E") == .movieStatus, "状态查询只读")
+        check(!DesktopVoiceTurn.perceivable("打开影视投屏"), "后台接收需要口播")
+        check(DesktopVoiceTurn.speakable("影视投屏已关闭。") == "影视投屏已关闭。", "口播实测状态")
+        for text in ["打开投屏", "小E打开投屏面板", "投屏"] {
+            check(PhoneCasting.Command.parse(text, wake: "小E") == .panel, "统一投屏入口：" + text)
+        }
+        for text in ["打开视频投屏功能", "打开影视投屏功能", "小艺，打开视频投屏", "帮我把视频的投屏功能打开", "开启影视投屏", "打开影视接收"] {
+            check(PhoneCasting.Command.parse(text, wake: "小E") == .movies, "启动影视接收：" + text)
+        }
+        for text in ["别打开视频投屏功能", "打开视频播放器", "打开视频投屏然后关灯"] {
+            check(PhoneCasting.Command.parse(text, wake: "小E") == nil, "避免误启接收器：" + text)
+        }
+        for text in ["关闭视频投屏功能", "关闭视频投屏", "关闭视频的投屏", "停止影视投屏", "关闭影视接收", "结束电影投屏", "关掉视频播放器"] {
+            check(PhoneCasting.Command.parse(text, wake: "小E") == .stopMovies, "视频投屏关闭口令直达接收器：" + text)
+        }
+        for text in ["小E关闭视频投屏", "小艺停止视频的投屏", "请帮我把视频投屏关闭"] {
+            check(PhoneCasting.Command.parse(text, wake: "小E") == .stopMovies, "带唤醒名或礼貌前缀仍直达接收器：" + text)
+        }
+        for text in ["关闭视频", "关闭投屏", "关闭投屏关闭投屏"] {
+            check(PhoneCasting.Command.parse(text, wake: "小E") == nil, "没有明确影视接收对象时不误关：" + text)
+        }
+        check(DesktopVoiceTurn.recognitionHints(wake:"小E").contains("小艺") && DesktopVoiceTurn.recognitionHints(wake:"小E").contains("小易"),"唤醒别名进入识别提示")
+        check(DesktopVoiceTurn.isWakeFragment("小",wake:"小E") && DesktopVoiceTurn.isWakeFragment(" 小。 ",wake:"小E"),"唤醒名残片可识别")
+        check(!DesktopVoiceTurn.isWakeFragment("小艺",wake:"小E") && !DesktopVoiceTurn.isWakeFragment("小",wake:"小七"),"完整唤醒名和自定义唤醒词不判残片")
         check(DesktopVoiceTurn.feedback("小E有结果了",wake:"小E")=="结果在屏幕上，你看一下","播报不自带唤醒名")
         check(DesktopVoiceTurn.stableQuick("关灯",stableFor:2,quietFor:2,bound:true), "固定短口令稳定和停顿后放行")
         check(!DesktopVoiceTurn.stableQuick("关灯",stableFor:1.99,quietFor:2,bound:true), "刚修改文字不放行")
@@ -155,6 +182,8 @@ import Darwin
         check(DesktopVoiceTurn.spokenGist(essay) == "北京明天多云转晴，最高气温十八度，细节在屏幕上", "长回答念第一句结论再指屏幕")
         check(DesktopVoiceTurn.spokenGist("明天有这些安排：\n- 评审\n- 周会") == "明天有这些安排，我列在屏幕上了", "列表开头不念半截")
         check(DesktopVoiceTurn.spokenGist("已打开微信。") == nil, "动作回执不当成回答念")
+        check(DesktopVoiceTurn.local("你在吗") == .presence && DesktopVoiceTurn.silence("你在吗") < 1, "在场询问直接应声")
+        check(DesktopVoiceTurn.silence("你好，帮我") >= 2, "寒暄加正文不能抢答")
         let casualCases: [(String, DesktopVoiceTurn.Local)] = [("你好", .greet), ("小E，早上好", .greet), ("你叫什么名字", .identity),
                                                                ("你能干什么", .identity), ("辛苦了", .praise), ("好的", .okay), ("嗯", .okay)]
         for (text, kind) in casualCases {
@@ -182,10 +211,12 @@ import Darwin
         }
         check(DesktopVoiceTurn.endsConversation(.thanks) && DesktopVoiceTurn.endsConversation(.dismiss) && !DesktopVoiceTurn.endsConversation(.greet), "谢谢/退下结束这轮，打招呼不结束")
         check(DesktopVoiceTurn.oneShotGrace >= 0.4 && DesktopVoiceTurn.oneShotGrace <= 1, "名字后的交接等待足够连读又不拖沓")
-        for text in ["是多少", "那后天呢", "还有呢", "换成卧室", "几点", "那湿度呢"] {
+        for text in ["是多少", "那后天呢", "还有呢", "换成卧室", "几点", "那湿度呢",
+                     "你好像没有新建哦", "你刚才把那个walk body忘把的那个任务建一下呗刚才那个任务"] {
             check(DesktopVoiceTurn.followUp(text), "短追问认出来：" + text)
         }
-        for text in ["开灯", "帮我记一个明天的待办", "帮我查一下房间湿度是多少", "退下"] {
+        for text in ["开灯", "帮我记一个明天的待办", "帮我查一下房间湿度是多少", "退下",
+                     "你让Codex去看一下，刚才我们的任务为什么没有派发成功"] {
             check(!DesktopVoiceTurn.followUp(text), "不是追问的不劫持：" + text)
         }
         // 答完末尾还挂着问号的，不算答完——那是反过来在问用户。
@@ -245,6 +276,11 @@ import Darwin
         check(DesktopVoiceTurn.silence("开灯") == 2, "短口令不被长停顿拖慢")
         check(DesktopVoiceTurn.silence("等一下") == 30 && DesktopVoiceTurn.command("等一下").isEmpty, "暂停不派单")
         check(DesktopVoiceTurn.command("开灯，执行吧") == "开灯", "显式收尾")
+        check(DesktopVoiceTurn.joinSegments("为什么识别这么差", "为什么识别这么差") == "为什么识别这么差", "重发的最终分段只保留一遍")
+        check(DesktopVoiceTurn.joinSegments("打开", "打开微信") == "打开微信", "包含上一段的修订不重复拼接")
+        check(DesktopVoiceTurn.joinSegments("打开微信", "然后关灯") == "打开微信，然后关灯", "正常分段照常拼接")
+        check(DesktopVoiceTurn.command("为什么识别这么差为什么识别这么差") == "为什么识别这么差", "整句重复只执行一遍")
+        check(DesktopVoiceTurn.command("打开微信，打开微信") == "打开微信", "相邻重复分段只执行一遍")
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         DesktopVoiceSettings.directory = dir
         defer { try? FileManager.default.removeItem(at: dir) }

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 已解析本机 Codex 目标、官方深链、AgentTaskComposer 的 AX/焦点/语义点击能力与控制租约。
- * [OUTPUT]: 定向打开项目/任务/Your dot 后的准确空白或预填撰写框；导航初期只读等待短暂未知焦点，明确切应用/失权立即停止并记录门禁事实；优先读取撰写区，兼容新页项目按钮的完整标签/局部裸名并记录核验阶段诊断，旧任务绑定选中路由。
+ * [OUTPUT]: 普通新建等待工作区检查、准确预填和可用发送按钮；定向打开项目/任务/Your dot 后返回准确撰写框，沿用目标与焦点校验，记录导航门禁状态。
  * [POS]: 原生导航适配器；仅在用户调用 C 时运行，不用猜坐标或私有写接口。DOT 与蓝点语义仍待实机验收。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -8,6 +8,96 @@ import AppKit
 
 enum CodexNavigator {
     static let dotNames: Set<String> = ["Your dot", "Your.dot", "Your Dot", "你的 dot", "你的 Dot"]
+    private static let newTaskReadySeconds: TimeInterval = 20
+
+    enum NewTaskPage {
+        case waiting(String), policy(String), ready(AgentTaskComposer.Node)
+    }
+
+    static func newTaskPage(_ snapshot: [AgentTaskComposer.Node], text: String, complete: Bool) -> NewTaskPage {
+        let headings = Set(snapshot.filter { $0.role == "AXHeading" && $0.navigationVisible }.flatMap {
+            $0.accessibleNames + [$0.label]
+        })
+        if !headings.isDisjoint(with: ["Couldn’t load workspace settings", "Couldn't load workspace settings",
+                                       "无法加载工作区设置", "无法加载工作空间设置"]) {
+            return .policy("Codex 未能加载工作区设置。请在 Codex 重试加载后再派单。")
+        }
+        if !headings.isDisjoint(with: ["Workspace policy", "工作区政策", "工作区策略", "工作空间政策"]) {
+            return .policy("Codex 正在等待确认工作区政策。请在 Codex 完成确认后再派单。")
+        }
+        guard complete else { return .waiting("Codex 新任务窗口尚未完整可读。") }
+        let editors = AgentTaskComposer.uniqueNavigationControls(snapshot.filter {
+            $0.role == "AXTextArea" && $0.enabled && $0.navigationVisible
+        })
+        guard editors.count == 1, let editor = editors.first else {
+            return .waiting(editors.isEmpty ? "Codex 新任务页的输入框尚未就绪。" : "Codex 新任务页有多个可编辑输入框。")
+        }
+        guard editor.value == text else { return .waiting("Codex 新任务页的预填正文尚未核实。") }
+        guard AgentTaskComposer.semanticSendButtons(snapshot).count == 1 else {
+            return .waiting("Codex 正文已预填，发送按钮尚未就绪。请在 Codex 查看工作区设置或登录状态。")
+        }
+        return .ready(editor)
+    }
+
+    static func prepareNew(target: TargetConfig, pid: pid_t, text: String, pointer: PointerExecutor?,
+                           authorized: @escaping () -> Bool,
+                           completion: @escaping (Result<AgentTaskComposer.Prepared, AgentComposerFailure>) -> Void) {
+        guard let url = AgentAppProfile.codexURL(text: text) else {
+            completion(.failure(.init(message: "Codex 新任务链接不可用。"))); return
+        }
+        open(url, target: target, authorized: authorized, completion: completion) {
+            AgentTaskComposer.queue.async {
+                verifyNew(pid: pid, text: text, pointer: pointer, authorized: authorized, completion: completion)
+            }
+        }
+    }
+
+    private static func verifyNew(pid: pid_t, text: String, pointer: PointerExecutor?, authorized: @escaping () -> Bool,
+                                  completion: @escaping (Result<AgentTaskComposer.Prepared, AgentComposerFailure>) -> Void) {
+        let started = ProcessInfo.processInfo.systemUptime
+        let deadline = started + newTaskReadySeconds
+        var focus = AgentTaskComposer.NavigationFocus(deadline: started + AgentTaskComposer.navigationFocusGraceSeconds)
+        var reason = "Codex 新任务窗口尚未就绪。"
+        while ProcessInfo.processInfo.systemUptime < deadline {
+            switch AgentTaskComposer.navigationFocus(pid: pid, observer: &focus, authorized: authorized) {
+            case .waiting: Thread.sleep(forTimeInterval: 0.05); continue
+            case .stopped:
+                completion(.failure(.init(message: "Codex 焦点或控制权已变化。正文可能已预填，未发送。"))); return
+            case .ready: break
+            }
+            guard let window = TargetWindowLocator.axWindowElement(pid: pid) else {
+                Thread.sleep(forTimeInterval: 0.15); continue
+            }
+            var incomplete = false
+            let snapshot = AgentTaskComposer.nodes(pid: pid, window: window, prioritizeEditor: true) {
+                _, truncated in incomplete = truncated
+            }
+            switch newTaskPage(snapshot, text: text, complete: !incomplete) {
+            case .waiting(let detail): reason = detail
+            case .policy(let detail):
+                ExecutionLog.shared.append(kind: "codex", label: "Codex 新任务工作区检查", outcome: .blocked, detail: detail)
+                completion(.failure(.init(message: detail + " 未发送。"))); return
+            case .ready(let editor):
+                let sameWindow = {
+                    TargetWindowLocator.axWindowElement(pid: pid).map { CFEqual($0, window) } == true
+                }
+                guard sameWindow(), AgentTaskComposer.valid(pid, authorized) else {
+                    completion(.failure(.init(message: "Codex 目标窗口已变化。未发送。"))); return
+                }
+                AgentTaskComposer.press(editor.element, pid: pid, pointer: pointer, authorized: { authorized() && sameWindow() }) { success in
+                    guard success, sameWindow(), let focused = InputFocus.focusedElement(pid: pid),
+                          CFEqual(focused, editor.element) else {
+                        completion(.failure(.init(message: "Codex 正文已预填，但输入框焦点未核实。未发送。"))); return
+                    }
+                    completion(.success(.init(element: focused, prefilled: true, validateWindow: sameWindow)))
+                }
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.15)
+        }
+        ExecutionLog.shared.append(kind: "codex", label: "Codex 新任务就绪超时", outcome: .blocked, detail: reason)
+        completion(.failure(.init(message: reason + " 未发送。")))
+    }
 
     /// 列表颜色本身不是 AX 证据，只接受可访问性明确给出的未读语义。
     static func isUnreadLabel(_ label: String, title: String) -> Bool {

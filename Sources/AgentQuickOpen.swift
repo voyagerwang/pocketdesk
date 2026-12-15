@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 消费 AgentTask 的初次输入边界、TaskStore 的同主体成功任务、AppOperator 准确解析、ChromeBookmarks 实时名称与 AgentRunner 注入的打开执行器和控制租约。
- * [OUTPUT]: 识别完整单句打开候选及有限确认前缀；明确网址、准确应用、唯一准确书签与近30天有真实成功回执的唯一历史网址免模型执行；冲突/复合/补充输入交还模型。
+ * [OUTPUT]: 瓜子影视明确搜索绕过网页工具，识别完整单句打开候选及有限确认前缀；明确网址、准确应用、唯一准确书签与近30天有真实成功回执的唯一历史网址免模型执行；冲突/复合/补充输入交还模型。
  * [POS]: Sources 的 AgentRunner 快速打开分支；当前应用与书签优先，历史只复用显式完成的稳定网址；复用已有执行器和 TaskStore，不维护第二套应用别名或网站地址，不读取无关网页。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -137,9 +137,16 @@ extension AgentRunner {
 
     /// 返回 false 表示没有确定目标，原模型循环继续；一旦动手不再回退重开。
     static func tryQuickOpening(task: AgentTask, completion: @escaping (Outcome) -> Void) -> Bool {
-        guard task.transcript?.isEmpty != false, let target = AgentQuickOpen.target(for: task) else { return false }
+        guard task.transcript?.isEmpty != false, task.attempt == 1, task.supplementCount == 0, task.context == nil else { return false }
+        let query = GuaziMedia.query(task.text)
+        guard let target = query == nil ? AgentQuickOpen.target(for: task) : "瓜子影视" else { return false }
         let opening: QuickOpening
-        if let url = AgentQuickOpen.url(target) {
+        if query != nil {
+            guard let app = resolveQuickApp(target), Bundle(path: app.path)?.bundleIdentifier == GuaziMedia.bundleID else {
+                finish("未找到已安装的瓜子影视，未提交搜索。", error: true); return true
+            }
+            opening = .app(display: app.display, path: app.path)
+        } else if let url = AgentQuickOpen.url(target) {
             opening = .page(url)
         } else if let app = resolveQuickApp(target) {
             opening = .app(display: app.display, path: app.path)
@@ -177,6 +184,12 @@ extension AgentRunner {
             case .failure(let error): finish("未打开：" + error.localizedDescription, error: true)
             }
         case .app(let display, let path):
+            if Bundle(path: path)?.bundleIdentifier == GuaziMedia.bundleID {
+                GuaziMedia.run(path, query, { canControl(task.id) && TaskStore.task(id: task.id)?.attempt == task.attempt }) {
+                    message, ok in finish(message, error: !ok)
+                }
+                return true
+            }
             switch openApp(path) {
             case .success: finish(AgentReplies.app(display))
             case .failure(let error): finish("未打开：" + error.localizedDescription, error: true)

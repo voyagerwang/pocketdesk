@@ -23,7 +23,8 @@ build-session-probe.sh: 构建独立本机会话验证应用和临时 Aqua Launc
 
 unlock-preflight.py: Python 标准库只读探针；仅连接回环 TCP 5900，协商 RFB 版本并读取认证类型后断开，不认证、不传密码、不采集画面、不发输入；区分权限阻断、拒绝连接与协议可达，结果始终保留 unlock_verified=false。
 
-install-app.sh: 链接 AppKit/WebKit 编译、稳定签名并安装 PocketDesk，消费 Resources/AppIcon.icns 后启动应用。**启动前必须先退出旧实例**：`open` 对已运行的应用只会激活它、不会换成新装进去的二进制，不先 pkill 则改完的代码永远不生效（"改了却没变化"的根源）；进程名是可执行文件 VoiceDeck，与 app 名 PocketDesk 不同（历史遗留），pkill/pgrep 要用 `-x VoiceDeck`。退出后 sleep 1.5 等端口 46387 释放，否则新进程绑不上端口、白装一次。
+phone-import.zsh: Apple Silicon 打包时校验固定 Homebrew 归档摘要，生成私有模块、重定位动态库并签名，缓存位于 ~/Library/Caches/PocketDesk/mtp。
+install-app.sh: 复用 phone-import.zsh；收纳并签名本机安卓及影视投屏助手，重装保留已有副本；链接 AppKit/WebKit 编译、稳定签名并安装 PocketDesk，消费 Resources/AppIcon.icns 后启动应用。**启动前必须先退出旧实例**：`open` 对已运行的应用只会激活它、不会换成新装进去的二进制，不先 pkill 则改完的代码永远不生效（"改了却没变化"的根源）；进程名是可执行文件 VoiceDeck，与 app 名 PocketDesk 不同（历史遗留），pkill/pgrep 要用 `-x VoiceDeck`。退出后 sleep 1.5 等端口 46387 释放，否则新进程绑不上端口、白装一次。
 import-icon.swift: 当前蓝色 P 图标的导入器，识别蓝色底板并输出透明边距及精确像素的 iconset。
 make-icon.swift: 历史麦克风矢量图标备用生成器，不参与当前品牌构建。
 ax-probe.swift: LIVE_INPUT_PROPOSAL.md 的 P0 兼容性探针——对**用户当前聚焦的那个输入框**做 AX 能力探测，输出应用/role/`AXValue` 可读可写/选区可读写，加 `--write` 才做「写测试串 → 读回比对 → 恢复原值」。**一律只输出长度、不输出正文**；默认只读不改动目标框。独立一次性工具，不并入应用本体（它是另一个二进制，辅助功能授权要单独勾一次）。用法见文件头。
@@ -33,9 +34,13 @@ ax-probe.swift: LIVE_INPUT_PROPOSAL.md 的 P0 兼容性探针——对**用户�
 setup-secure-channel.sh: 生成本机 HTTPS 身份与手机信任用 CA 证书，私有文件权限隔离、保留已有身份，签发后删除 CA 私钥，不自动改变系统信任；已有身份时只补派生内存装配所需 DER 副本（`server-key.der`/`server-cert.der`），绝不重签——重签会让手机已信任的 CA 与已授权的传感器权限全部作废。
 
 pull-rebuild.sh: 仅快进当前分支上游后重装；拒绝脏工作区、分叉、游离HEAD及未完成Git操作，保留正常SSH校验。
-rebuild-safe.sh: 构建并签名Mac应用，停止旧实例后将旧安装移到废纸篓并启动新版本；不同步Git分支。
+rebuild-safe.sh: 复用 phone-import.zsh；从源码快照构建并签名Mac应用，保留已安装的安卓与影视投屏助手，停止旧实例后将旧安装移到废纸篓并启动新版本；不同步Git分支。
 
 run-swift-tests.sh: Swift 回归统一入口（CI 与本机共用）；只编一次可测试静态库 PocketDeskCore，不自带替身的测试 @testable 链接它，自带替身的按依赖闭包单独编译；逐个限时运行并汇总，非阻塞清单只报警告。可传名称过滤。
 swift-test-deps.py: 按测试里真实引用的类型（去掉注释与字符串）算出编译方式：FULL 或 SUBSET 加源文件闭包，排除声明了被替身类型的文件；每次现算，不维护手写清单。
 run-script-tests.sh: Linux 可跑的 Node 全部回归与不依赖浏览器/SDK 的 Python 回归汇总入口。
+[PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+
+watcher/: 小智 Watcher 私有固件准备、整片备份检查及触屏与无线交互，构建目录和设备密钥留在仓库外。
+
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md

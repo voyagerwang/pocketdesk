@@ -3,7 +3,7 @@
 build.gradle: API 30 下限、API 35 目标，ZXing 离线扫码和 JUnit 测试依赖。
 src/main/AndroidManifest.xml: INTERNET、按需 CAMERA、USE_BIOMETRIC；允许局域网工作台 HTTP；禁备份和外部配对深链。
 src/main/res/values/styles.xml: 原生系统主题与可读字号/颜色。
-src/main/java/dev/pocketdesk/mobile/UnlockActivity.java: 可选快捷解锁页；未配对/待确认/已连接三阶段引导；按需请求相机并提供拒绝、取消、扫错网页码的恢复路径；备用配对链接在帮助中说明电脑获取入口。连接管理按需展开，返回只读刷新状态，不自动执行或重试解锁。
+src/main/java/dev/pocketdesk/mobile/UnlockActivity.java: 已核实解锁后在防截屏对话框显示原句，明确继续才发送一次决定；离开即关闭。可选快捷解锁页；未配对/待确认/已连接三阶段引导；按需请求相机并提供拒绝、取消、扫错网页码的恢复路径；备用配对链接在帮助中说明电脑获取入口。连接管理按需展开，返回只读刷新状态，不自动执行或重试解锁。
 src/main/java/dev/pocketdesk/mobile/DeviceKey.java: AndroidKeyStore 不可导出且每次使用需认证的 P256 密钥；不保存电脑密码。
 src/main/java/dev/pocketdesk/mobile/LocalClient.java: 固定证书身份的有界 HTTPS 请求，拒绝重定向与未知证书，不更改系统信任。
 src/main/java/dev/pocketdesk/mobile/Pairing.java: 配对载荷、局域网地址校验、两端相同的签名域和核对码编码。
@@ -17,8 +17,8 @@ src/test/java/dev/pocketdesk/mobile/PairingTest.java: 地址/邀请/签名域边
 src/test/java/dev/pocketdesk/mobile/LocalClientTest.java: 真实临时 TLS 监听验证固定指纹、自签身份及拒绝跳转/错误指纹。
 
 src/test/java/dev/pocketdesk/mobile/ScannerDependenciesTest.java: 检查 ZXing 所需 AndroidX 类能在测试运行时装载，防止遗漏依赖导致扫码才崩溃。
-src/test/java/dev/pocketdesk/mobile/PairingExperienceTest.java: Android 35 沙箱运行真实首页，验证权限拒绝/扫码启动/取消/错误二维码及窄屏大字渲染；不替代真机相机验收。
-构建依赖显式补齐 ZXing 4.3.0 POM 遗漏的 core 1.6.0 与 fragment 1.3.6；APK 0.4.1 / versionCode 7。
+src/test/java/dev/pocketdesk/mobile/PairingExperienceTest.java: Android 35 沙箱验证语音确认、取消、离开后迟到点击，运行真实首页，验证权限拒绝/扫码启动/取消/错误二维码及窄屏大字渲染；不替代真机相机验收。
+构建依赖显式补齐 ZXing 4.3.0 POM 遗漏的 core 1.6.0 与 fragment 1.3.6；APK 0.4.2 / versionCode 8。
 
 src/main/java/dev/pocketdesk/mobile/MainActivity.java: 默认完整 Web 工作台；移除低频底部Tab，首页锁定入口经同源顶层真实点击直达解锁；连接后移除原生顶栏与空状态占位，连接管理通过工作台齿轮内的受限用户导航打开；保存扫码连接，提供系统文件选择、下载、受限甩送桥接及可选快捷解锁入口。
 src/main/java/dev/pocketdesk/mobile/NativeMotionBridge.java: 仅在当前顶层 URL 属于已保存工作台时启停加速度计与旋转向量，把姿态样本派发给现有 Web 识别器；Activity 离开前台立即停止，不识别手势、不提交内容。

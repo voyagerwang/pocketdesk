@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 消费 AgentQuickOpen/AgentRunner 的完整打开意图与真实回执边界；注入模型、应用/网页/书签执行器及控制租约，TaskStore 只写临时目录。
- * [OUTPUT]: 验证准确目标零模型执行、未知目标只省最终模型往返；歧义、复合、补充、恢复与网页上下文保持普通循环，失败或失权不冒充打开成功。
+ * [OUTPUT]: 验证瓜子影视片名与复合指令边界、打开与退出共用包身份、准确目标零模型执行、未知目标只省最终模型往返；歧义、复合、补充、恢复与网页上下文保持普通循环，失败或失权不冒充打开成功。
  * [POS]: tests 的小精灵打开延迟回归；模型和桌面操作全部替身，准确应用解析只读取配置与安装目录，不打开应用、不联网、不发消息。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -205,7 +205,7 @@ import Foundation
         let ambiguous = Probe()
         ambiguous.bookmarks = [bookmark("个人工作台"), bookmark("个人工作台", id: "Profile 1:1")]
         let ambiguousResult = try ambiguous.run("打开个人工作台")
-        assert(ambiguous.modelCalls == 1 && ambiguousResult.outcome.content == "模型继续理解此请求。")
+        assert(ambiguous.modelCalls == 1 && ambiguousResult.outcome.content == nil && ambiguousResult.outcome.error == "还没确认打开，没收到打开结果。")
         assertNoActions(ambiguous, "准确同名书签不能猜选")
 
         let partial = Probe()
@@ -370,6 +370,18 @@ import Foundation
     // MARK: - 准确应用解析不接受部分名称
 
     static func verifyExactApplicationResolution(in directory: URL) throws {
+        assert(GuaziMedia.query("打开瓜子影视搜索《庆余年》") == "庆余年")
+        assert(GuaziMedia.query("帮我在瓜子影视里搜一下 庆余年第二季。") == "庆余年第二季")
+        assert(GuaziMedia.query("打开瓜子影视") == nil)
+        assert(GuaziMedia.query("别打开瓜子影视搜索庆余年") == nil)
+        assert(GuaziMedia.query("打开瓜子影视搜索《庆余年》然后播放") == nil)
+        assert(GuaziMedia.query("搜索瓜子影视") == nil)
+        let guazi = "/Applications/Guazi Media.app"
+        if Bundle(path: guazi)?.bundleIdentifier == "com.qinghai.desktop.mediaPlayer" {
+            for exact in [true, false] {
+                assert(AppOperator.resolve("瓜子影视", configured: [], exactOnly: exact)?.path == guazi)
+            }
+        }
         let app = directory.appendingPathComponent("UniqueQuickOpenFixture.app", isDirectory: true)
         try FileManager.default.createDirectory(at: app, withIntermediateDirectories: true)
         let name = "UniqueQuickOpenFixture-" + UUID().uuidString

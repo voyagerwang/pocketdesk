@@ -1,7 +1,7 @@
 /**
- * [INPUT]: EasyInputAudio绑定PCM与SystemMicrophoneAudio兜底PCM、本地Speech识别、DesktopVoiceTurn纯规则、唤醒应答发声、豆包接管正文的注入入口与既有任务入口。
- * [OUTPUT]: 无声纹采集或身份校验；一句话唤醒优先保留同段正文；解锁时可按配置开启连续对话窗口；唤醒回应与同段转写去重；锁屏也能跑完整任务、需解锁屏幕的工具在工具层拒；只喊名字时把正文交给豆包（只能用系统默认输入设备，本地识别并行听同一段、失败/无字/超时回落本地那份），一口气说完仍走本地；豆包按住说话时“说完了”只看两个证据——麦克风还有声、或接收框还在出字，喊名字会掐掉剩余播报静音额度只剩回采尾巴，不让人半句话被两秒松手截断；锁屏没有豆包也没有屏幕：识别改用系统云端（失败一次退回本机）、应答只给短提示音不吞后续正文；重喊保留旧输入并重开，播报期间仍可唤醒打断；纯本机模式下键盘优先、断开自动换电脑麦克风、键盘回来自动切回；长停顿自愈、后台任务分别收尾；收尾有结论念结论、追问把问题与两三个短候选念出来并开 8 秒免唤醒回答窗口（回答接回原任务，锁屏不开）、失败念第一句人话原因，闲聊/打招呼就地回应。
- * [POS]: 自动语音生命周期协调器；不注入按键、不解锁电脑、不保存原始音频、不上传待唤醒转写。
+ * [INPUT]: WatcherDesktop 显式提交的本机转写、CardGreeAudio 加密无线音频、BoardAudioBridge 板端到豆包的虚拟输入、EasyInputAudio绑定PCM与SystemMicrophoneAudio兜底PCM、本地Speech识别、DesktopVoiceTurn纯规则、唤醒应答发声、豆包接管正文及外部收音状态的注入入口与既有任务入口。
+ * [OUTPUT]: 豆包首次出字前本机转写只投影字幕，记录轮内首字延时而不记录正文；显式唤醒快照与当前输入分离，试音就地回答；进度短问只读最近任务，提交未核实单独播报；板端始终只用一条本机识别流，待机时新来源仅在更响或当前来源静默 1.2 秒后接管并重开识别器，唤醒后锁定当前来源，其他来源不得刷新声学时钟或进入 BlackHole 桥；正文经 BlackHole 交给豆包并在结束时恢复默认输入，豆包启动时补写锁定来源最近 1 秒预滚以保住停顿前已说出的命令，桥内待播放时长计入收尾时钟以免豆包在声音播出前松手，收尾期间板端静默不算失联，收尾后再丢弃未完成片段并恢复原输入；诊断只读暴露交接挂起、剩余等待、豆包可用性、失败原因与预滚样本数，不记录正文；无声纹采集或身份校验；一句话唤醒优先保留同段正文；解锁时可按配置开启连续对话窗口；唤醒回应与同段转写去重；锁屏也能跑完整任务、需桌面的工具等待手机确认，仅播操作提示；只喊名字时把正文交给豆包（本地识别并行听同一段、失败/无字/超时回落本地那份），一口气说完仍走本地；豆包按住说话时“说完了”只看两个证据——麦克风还有声、或接收框还在出字，喊名字会掐掉剩余播报静音额度只剩回采尾巴，不让人半句话被两秒松手截断；锁屏没有豆包也没有屏幕：识别改用系统云端（失败一次退回本机）、应答只给短提示音不吞后续正文；重喊时撤销旧听写、保留旧半句并交接面板，播报期间仍可唤醒打断；纯本机模式下键盘优先、断开自动换电脑麦克风、键盘回来自动切回；长停顿自愈、后台任务分别收尾；收尾有结论念结论、追问把问题与两三个短候选念出来并开 8 秒免唤醒回答窗口（回答接回原任务，锁屏不开）、失败念第一句人话原因，闲聊/打招呼就地回应。
+ * [POS]: 自动语音生命周期协调器；外部豆包听写优先占用系统输入，结束后恢复监听；不注入按键、不解锁电脑、不保存原始音频、不上传待唤醒转写。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 import AppKit
@@ -18,6 +18,8 @@ final class DesktopVoice: NSObject {
         return task.controlSession == lockedSession && lockedPermits.contains(task.requestId)
     }
     static func lockedTask(_ task: AgentTask) -> Bool { task.controlSession == lockedSession }
+    var wakeDraft: () -> String? = { nil }
+    var beginTurn: () -> Void = {}
     var canWake: () -> Bool = { true }
     var present: (String, String) -> Void = { _, _ in }
     /// 裸的也当补充：接着上一句说的短追问不新开任务，否则“是多少”这种句子模型看不到前文。
@@ -37,6 +39,7 @@ final class DesktopVoice: NSObject {
     var speechReload: (() -> Void)?
     /// 豆包输入法现在能不能接下正文：装配层接本机安装/启用/选中状态，缺省当作不可用。
     var dictationAvailable: () -> Bool = { false }
+    var externalDictationRecording: () -> Bool = { false }
     /// 预置接收框并发豆包语音快捷键；返回 false 表示这轮没接上，仍用本地识别。
     var dictationBegin: (() -> Bool)?
     /// 放弃豆包这轮收下的文字；豆包在收音期间被打断时调用。
@@ -46,6 +49,11 @@ final class DesktopVoice: NSObject {
     /// 接收框里现在有多少字：豆包自己出的字本地不一定听得全，停顿容忍要按两边取大。
     var dictationCharacters: () -> Int = { 0 }
     /// 豆包接管期间本地识别并行的兜底文字，只留不合并进正文。
+    // ---- 听写首字预览不进入编辑器，避免被当作豆包最终结果 ----
+    var refreshDictationSubtitle: () -> Void = {}
+    private(set) var localSubtitle = ""
+    private var localFirstMs = -1, panelFirstMs = -1
+    private var lastActivity: TimeInterval = 0
     private var fallbackText = "", fallbackPrefix = ""
     private(set) var dictationActive = false
     private var dictationAt: TimeInterval = 0
@@ -60,8 +68,32 @@ final class DesktopVoice: NSObject {
     private(set) var parked = DesktopVoiceSettings.parked()
     private let audio = EasyInputAudio()
     /// 键盘未连接时的兜底收音源；两者不同时收音。
+    private let boardMic = CardGreeAudio()
+    private let boardBridge = BoardAudioBridge()
+    private var boardAt: TimeInterval = 0
+    /// 豆包启动和 Option 生效有延迟；只保留当前来源的唤醒前后声音，启动后一次补写。
+    private var boardHistory: [[Float]] = []
+    private var boardHistoryCount = 0
+    private let boardHistoryLimit = Int(EasyInputAudioWire.sampleRate)
+    /// 待机只收一个当前来源；唤醒后锁定它，全程仍只有一条识别流。
+    private var activeBoardSource: String?
+    private var activeBoardPeak: Float = 0
+    private var activeBoardAt: TimeInterval = 0
+    private var lockedBoardSource: String?
     private let systemMic = SystemMicrophoneAudio()
-    private enum InputSource { case none, keyboard, system }
+    private var yieldedMic = false
+    private var dictationStartDeadline: TimeInterval = 0
+    private var dictationCheckAt: TimeInterval = 0
+    private enum InputSource: String {
+        case none = "未接入麦克风", keyboard = "蓝牙键盘", system = "电脑内置麦克风", board = "开发板麦克风"
+    }
+    private var lastWake: InputSource = .none
+    private var turnSource: InputSource = .none
+    private var usedDictation = false
+    private var micReplyUntil: TimeInterval = 0
+    var wakeSourceTitle: String { turnSource.rawValue }
+    private var listeningTitle: String { "正在听 · " + turnSource.rawValue }
+
     private var source: InputSource = .none
     private var keyboardLinked = false
     private var keyboardLostAt: TimeInterval = 0
@@ -102,7 +134,7 @@ final class DesktopVoice: NSObject {
     private var mutedDrops = 0
     /// 锁屏优先走云端识别；这条路过一次失败就退回本机，解锁后再恢复重试。
     private var cloudBroken = false
-    private var lastTaskID = ""
+    private(set) var lastTaskID = ""
     /// 刚念完一个问题：这几秒里不用喊名字，直接说就是在回答它。
     private var replyTaskID: String?
     private var replyUntil: TimeInterval = 0
@@ -130,12 +162,15 @@ final class DesktopVoice: NSObject {
     private var timer: Timer?
     private var waiting: String {
         if conversationOpen { return "还在听 · 直接说，不用喊“\(settings.wakeWord)”" }
+        if source == .board { return "等待“\(settings.wakeWord)” · Cardputer" }
         return source == .system ? "等待“\(settings.wakeWord)” · 电脑麦克风" : "等待“\(settings.wakeWord)”"
     }
     /// 电脑麦克风直接收扬声器回音，比键盘多留一段余音，不把自己的播报听成用户说话。
     private var echoTail: TimeInterval { source == .system ? 0.5 : 0.12 }
     private var sourceLabel: String {
-        source == .system ? "电脑内置麦克风 · 键盘未连接" : "EasyInput AI · 蓝牙麦克风"
+        if source == .none { return source.rawValue }
+        if source == .board { return "Cardputer-Adv · 无线麦克风" }
+        return source == .system ? "电脑内置麦克风 · 键盘未连接" : "EasyInput AI · 蓝牙麦克风"
     }
     #if DESKTOP_VOICE_TEST
     private var testTime: TimeInterval?
@@ -158,6 +193,10 @@ final class DesktopVoice: NSObject {
     static var testLockedSession: String { lockedSession }
     var testCapturing: Bool { capturing }
     var testMutedDrops: Int { mutedDrops }
+    var testBoardBridgeStart: (() -> Bool)?
+    var testBoardBridgeStops = 0
+    var testBoardBridgeAppends: [[Float]] = []
+    var testBoardBridgePendingSeconds: TimeInterval = 0
     var testASR: String { asrMode }
     func testSegment() { segmentWakeCount = 0 }
     var testParked: String { parked }
@@ -239,12 +278,18 @@ final class DesktopVoice: NSObject {
          "voice": settings.voiceIdentifier ?? "", "voices": voices(),
          "ttsEngine": settings.ttsEngine, "ttsVoice": settings.ttsVoice ?? "", "ttsRate": settings.ttsRate,
          "speech": speechDebug(),
-         "source": sourceLabel, "bound": settings.peripheralID != nil,
+         "source": sourceLabel, "lastWakeSource": lastWake == .none ? "" : lastWake.rawValue,
+         "boardActive": source == .board, "bound": settings.peripheralID != nil,
          "keyboardLinked": keyboardLinked, "fallback": source == .system,
          "dictation": ["enabled": settings.dictationEnabled, "active": dictationActive,
-                       "fallbackCharacters": fallbackText.count, "panelCharacters": dictationHeard],
+                       "available": dictationAvailable(), "fallbackCharacters": fallbackText.count,
+                       "panelCharacters": dictationHeard, "hint": dictationHint ?? "",
+                       "handoffPending": handoffPending, "localFirstMs": localFirstMs, "panelFirstMs": panelFirstMs,
+                       "handoffRemaining": handoffPending ? max(0, handoffAt - now) : 0,
+                       "boardPreRollSamples": boardHistoryCount],
+         "boardBridge": boardBridge.diagnostics,
          "deviceCapabilities": audio.deviceCapabilities, "deviceFirmware": audio.deviceFirmware,
-         "status": status, "audioDebug": audio.diagnostics, "micDebug": systemMic.diagnostics,
+         "status": yieldedMic ? "豆包语音输入期间暂停唤醒" : status, "audioDebug": audio.diagnostics, "micDebug": systemMic.diagnostics,
          "voiceDebug": ["running": running, "capturing": capturing, "finishing": finishing,
              "bodyCharacters": body.count, "committedCharacters": prefix.count, "partialCharacters": partial.count,
              "quickSubmissions": quickCount, "rewakes": rewakeCount, "replies": replyCount, "previews": previewCount,
@@ -274,6 +319,12 @@ final class DesktopVoice: NSObject {
         muteUntil = 0; idleAt = now
         source = .none; keyboardLinked = false; keyboardLostAt = now; handbackPending = false
         warmAll()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.running else { return }
+            self.boardMic.start { [weak self] source, samples in
+                self?.boardSamples(samples, source: source)
+            }
+        }
         // 豆包接管正文时只能听系统默认输入设备：蓝牙键盘的 BLE 音频系统里不是一个音频设备，它听不到。
         if settings.dictationEnabled { useSystem() }
         else { audio.start(binding: settings.peripheralID.flatMap(UUID.init(uuidString:))) }
@@ -282,14 +333,25 @@ final class DesktopVoice: NSObject {
     private func stopRecognition() {
         recognitionGeneration += 1; recognition?.cancel(); recognition = nil; request = nil
     }
+    private func resetBoardSources() {
+        boardHistory.removeAll(keepingCapacity: true)
+        boardHistoryCount = 0
+        activeBoardSource = nil
+        activeBoardPeak = 0
+        activeBoardAt = 0
+        lockedBoardSource = nil
+        // 上一轮的唤醒段计数不能带进下一轮，否则同一句“小艺”会被当成免唤醒接话。
+        segmentWakeCount = 0
+    }
     private func stop(preserve: Bool) {
         lifecycle += 1
         if preserve { preserveDraft() }
         cancelDictation()
-        stopRecognition(); stopSpeaking(); audio.stop(); stopMic(); running = false; receivedAudio = false
-        timer?.invalidate(); timer = nil; capturing = false; finishing = false; body = ""; prefix = ""; partial = ""
+        stopRecognition(); stopSpeaking(); boardMic.stop(); audio.stop(); stopMic(); running = false; receivedAudio = false
+        timer?.invalidate(); timer = nil; yieldedMic = false; capturing = false; finishing = false; body = ""; prefix = ""; partial = ""
         muteUntil = 0; playbackListening = false
         source = .none; keyboardLinked = false; handbackPending = false
+        resetBoardSources()
         // 已接收任务的许可由该任务终态释放，暂停收音不应中断已经获准的动作。
     }
     private func preserveDraft() {
@@ -303,6 +365,7 @@ final class DesktopVoice: NSObject {
     private func recover(_ message: String) {
         recoverCount += 1
         stopRecognition(); capturing = false; finishing = false
+        resetBoardSources()
         body = ""; prefix = ""; partial = ""; status = message; present(message, "")
     }
     private func beginRecognition() {
@@ -313,7 +376,8 @@ final class DesktopVoice: NSObject {
         // 明显吃亏，所以锁屏优先走系统云端识别，识别失败过就退回本机，解锁后重新试。
         input.requiresOnDeviceRecognition = !(LockScreenInput.locked && !cloudBroken)
         input.shouldReportPartialResults = true
-        input.taskHint = .dictation; input.contextualStrings = [settings.wakeWord, "小精灵", "开灯", "关灯", "打开空调", "关闭空调"]
+        input.taskHint = .dictation
+        input.contextualStrings = DesktopVoiceTurn.recognitionHints(wake: settings.wakeWord)
         request = input; let generation = recognitionGeneration
         recognition = recognizer.recognitionTask(with: input) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString, final = result?.isFinal ?? false
@@ -327,6 +391,7 @@ final class DesktopVoice: NSObject {
     private func link(_ linked: Bool) {
         guard running, !settings.dictationEnabled else { return }
         keyboardLinked = linked; keyboardLostAt = now
+        guard source != .board else { return }
         guard !linked else {
             // 订阅一确认就切回，不等人开口；正在说的这一句仍说完再换。
             if source != .keyboard { if capturing || finishing { handbackPending = true } else { useKeyboard() } }
@@ -343,14 +408,54 @@ final class DesktopVoice: NSObject {
         guard source != .keyboard else { return }
         stopMic(); source = .keyboard; handbackPending = false; status = waiting
     }
+    // ---------- 外部豆包语音优先 ----------
+    func dictationShortcut(down: Bool, selected: () -> Bool) {
+        guard running, source == .system, !dictationActive, !LockScreenInput.locked else { return }
+        guard down ? selected() : yieldedMic else { return }
+        dictationStartDeadline = now + (down ? 3 : 0.3)
+        yieldMicrophone()
+    }
+
+    private func yieldMicrophone() {
+        guard !yieldedMic else { return }
+        yieldedMic = true
+        stopMic()
+        receivedAudio = false; playbackListening = false
+        if capturing {
+            preserveDraft()
+            returnToWake()
+            if !draft.isEmpty { present("输入已保留", draft) }
+        } else { stopRecognition() }
+        closeConversation()
+        closeReplyWindow()
+    }
+
+    private func updateDictationPriority() {
+        guard !dictationActive else { return }
+        if source == .system, !LockScreenInput.locked, externalDictationRecording() {
+            yieldMicrophone()
+        } else if yieldedMic, now >= dictationStartDeadline {
+            yieldedMic = false
+            if source == .system { startMic() }
+        }
+    }
+
     /// 回归测试不得真的打开电脑麦克风：真机才碰音频硬件。
     private func startMic() {
+        guard !yieldedMic else { return }
         #if DESKTOP_VOICE_TEST
         testMicStarts += 1
         #else
         systemMic.start()
         #endif
     }
+    #if DESKTOP_VOICE_TEST
+    func testDictationPriority(at time: TimeInterval, recording: Bool) {
+        testTime = time
+        externalDictationRecording = { recording }; updateDictationPriority()
+        externalDictationRecording = { false }
+    }
+    #endif
     private func stopMic() {
         #if DESKTOP_VOICE_TEST
         testMicStops += 1
@@ -362,8 +467,56 @@ final class DesktopVoice: NSObject {
     private func applyHandback() {
         if handbackPending { useKeyboard() }
     }
+    // ---------- 板端收音只在句间接管，失联时不把半句交给另一支麦克风 ----------
+    private func boardSamples(_ samples: [Float], source boardSource: String) {
+        guard running, !yieldedMic else { return }
+        // 唤醒后来自另一块板端的样本不得进入本轮：它既不能刷新收尾时钟，也不能混进豆包音频桥。
+        if let lockedBoardSource, lockedBoardSource != boardSource { return }
+        let peak = samples.reduce(Float(0)) { max($0, abs($1)) }
+        if lockedBoardSource == nil {
+            let stale = activeBoardSource == nil || now - activeBoardAt > 1.2
+            if boardSource != activeBoardSource {
+                // 新来源只有更响或当前来源已静默才接管；接管时重开识别器，避免唤醒前混音。
+                guard stale || peak > activeBoardPeak else { return }
+                activeBoardSource = boardSource
+                activeBoardPeak = peak
+                boardHistory.removeAll(keepingCapacity: true)
+                boardHistoryCount = 0
+                if source == .board { stopRecognition() }
+                // 接管后的第一块声音就要进新识别流，不能被旧的 0.3 秒重建退避挡住。
+                lastBegin = 0
+                segmentWakeCount = 0
+            } else {
+                activeBoardPeak = max(activeBoardPeak, peak)
+            }
+            activeBoardAt = now
+        }
+        if source != .board {
+            guard !capturing, !finishing, !dictationActive,
+                  samples.contains(where: { abs($0) > 0.0001 }) else { return }
+            stopMic()
+            stopRecognition()
+            receivedAudio = false
+            handbackPending = false
+            source = .board
+            status = waiting
+        }
+        boardAt = now
+        if dictationActive { appendBoardBridge(samples) } else { rememberBoard(samples) }
+        consume(samples)
+    }
+
+    #if DESKTOP_VOICE_TEST
+    func testBoard(_ samples: [Float], at time: TimeInterval) {
+        testBoard(samples, at: time, source: "test-board")
+    }
+    func testBoard(_ samples: [Float], at time: TimeInterval, source: String) {
+        running = true; testTime = time; boardSamples(samples, source: source)
+    }
+    #endif
+
     private func samples(_ samples: [Float], fromKeyboard: Bool) {
-        guard running else { return }
+        guard running, !yieldedMic || fromKeyboard else { return }
         // 两路同时在线时不能混：兜底要能接上同一句话，就只能用豆包也在听的那个设备。
         if settings.dictationEnabled && fromKeyboard { return }
         if fromKeyboard {
@@ -372,8 +525,12 @@ final class DesktopVoice: NSObject {
                 if capturing || finishing { handbackPending = true } else { useKeyboard() }
             } else if source == .none { source = .keyboard }
         }
+        guard !yieldedMic else { return }
         // 只喂当前源：两路同时在线时，键盘优先，不同时收音。
         guard fromKeyboard ? source == .keyboard : source == .system else { return }
+        consume(samples)
+    }
+    private func consume(_ samples: [Float]) {
         if !receivedAudio, samples.contains(where: { abs($0) > 0.0001 }) {
             receivedAudio = true; status = waiting
         }
@@ -393,6 +550,7 @@ final class DesktopVoice: NSObject {
             finishing = false; stopRecognition(); beginRecognition()
         }
         if !feedback && energy > 0.000225 {
+            lastActivity = now
             if capturing { lastVoice = now }; segmentSpoke = true
         }
         guard let request,
@@ -405,25 +563,48 @@ final class DesktopVoice: NSObject {
     }
     private func recognized(_ text: String, final: Bool) {
         if final { finalCount += 1 }
-        if dictationActive {
-            // 豆包在收音：本地只留一份兜底，不并进正文、不重算唤醒（名字那句话豆包听不全）。
-            absorbFallback(text, final: final); return
-        }
         let parts = DesktopVoiceTurn.wakeParts(text, wake: settings.wakeWord)
         let newWake = parts.count > segmentWakeCount
+        // 连续对话窗口里，本地识别可能先把“小艺”吐成“小”。它不是一句可提交的话，
+        // 等后续修订出完整唤醒名；最终仍只有残片就回到待唤醒，不能把“小”存进未发送记录。
+        if !capturing, !newWake, DesktopVoiceTurn.isWakeFragment(text, wake: settings.wakeWord) {
+            if final { stopRecognition() }
+            return
+        }
+        let interruptedDictation = dictationActive
+        if interruptedDictation {
+            // 同段首个名字可能只是转写修订，只有新增的呼叫才交接输入。
+            guard newWake, let latest = parts.last else {
+                absorbFallback(text, final: final)
+                return
+            }
+            let previous = [fallbackPrefix, latest.before].filter { !$0.isEmpty }.joined(separator: "，")
+            body = DesktopVoiceTurn.dictated(previous, wake: settings.wakeWord)
+            prefix = ""
+            cancelDictation()
+        }
         if (now < muteUntil || speaking()) && !newWake {
             if final { mutedDrops += 1; stopRecognition() }
             return
         }
         if final && text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { emptyFinal(); return }
         if newWake, let part = parts.last {
-            guard canWake() else { if final { stopRecognition() }; return }
             guard !LockScreenInput.locked || settings.allowLocked else { return }
+            if !canWake() {
+                guard !LockScreenInput.locked, let previous = wakeDraft() else {
+                    if final { stopRecognition() }
+                    return
+                }
+                body = previous
+                guard retainTurn() else { return }
+                body = ""
+            }
             // 重新喊了名字就是开新话题，刚才那个问题的免唤醒窗口作废；这一轮也不再算“没喊名字”。
             closeReplyWindow(); following = false
             segmentWakeCount = parts.count
+            if source == .board { lockedBoardSource = activeBoardSource }
             stopSpeaking(); muteUntil = 0; playbackListening = false
-            if capturing { rewoke(part.body, previous: parts.count > 1 ? part.before : nil) }
+            if capturing { rewoke(part.body, previous: parts.count > 1 && !interruptedDictation ? part.before : nil) }
             else { wake(part.body) }
             if final && capturing { append(part.body, final: true) }
         } else if capturing {
@@ -448,7 +629,7 @@ final class DesktopVoice: NSObject {
     private func startFollow(_ raw: String) -> Bool {
         let text = DesktopVoiceTurn.normalize(raw, wake: settings.wakeWord).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, canWake() else { return false }
-        wake(text)
+        wake(text, explicit: false)
         guard capturing else { return false }
         following = true; followCount += 1
         return true
@@ -465,7 +646,7 @@ final class DesktopVoice: NSObject {
         let text = DesktopVoiceTurn.normalize(raw, wake: settings.wakeWord).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, let target = replyTaskID else { return false }
         replyUntil = 0
-        wake(text)
+        wake(text, explicit: false)
         guard capturing else { replyTaskID = nil; return false }
         replying = true; replyTaskID = target; replyCount += 1
         return true
@@ -482,11 +663,16 @@ final class DesktopVoice: NSObject {
         return park()
     }
     /// 唤醒：名字后面直接带了话就当场接着听，不再先回一句；只喊名字才应一声。
-    private func wake(_ raw: String) {
+    private func wake(_ raw: String, explicit: Bool = true) {
         let candidate = DesktopVoiceTurn.normalize(raw, wake: settings.wakeWord)
         guard park() else { return }
+        beginTurn()
+        usedDictation = false
+        turnSource = source
+        if explicit { lastWake = source }
         wakeCount += 1; failures = 0; capturing = true; finishing = false
         cloudBroken = false
+        localFirstMs = -1; panelFirstMs = -1; localSubtitle = ""
         turnAt = now; lastVoice = now; bodyAt = now
         prefix = ""; partial = candidate; body = candidate
         if candidate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -507,7 +693,7 @@ final class DesktopVoice: NSObject {
             ackPending = false
         } else if !body.isEmpty { cancelDictation() }
         status = "正在听"
-        present("正在听", body)
+        present(listeningTitle, body)
     }
     /// 只喊了名字那一声之后，正文交给豆包：它按下才开，名字那句话它听不全。
     /// 本地识别继续听同一段音频，豆包没接上就顶上。
@@ -515,7 +701,14 @@ final class DesktopVoice: NSObject {
         dictationHint = nil
         guard settings.dictationEnabled, !LockScreenInput.locked else { return false }
         guard dictationAvailable() else { dictationHint = "正在听 · 本机（豆包未就绪）"; return false }
-        guard let dictationBegin, dictationBegin() else { dictationHint = "正在听 · 本机（接收框没起来）"; return false }
+        if source == .board, !startBoardBridge() {
+            dictationHint = "正在听 · 本机（" + (boardBridge.failure.isEmpty ? "板端音频桥不可用" : boardBridge.failure) + "）"
+            return false
+        }
+        guard let dictationBegin, dictationBegin() else {
+            if source == .board { stopBoardBridge() }
+            dictationHint = "正在听 · 本机（接收框没起来）"; return false
+        }
         dictationActive = true; dictationAt = now; fallbackText = ""; fallbackPrefix = ""
         dictationHeard = 0; dictationHeardAt = now
         ackPending = false; ackAt = 0
@@ -524,20 +717,23 @@ final class DesktopVoice: NSObject {
     }
     private func cancelDictation() {
         guard dictationActive else { return }
-        dictationActive = false; fallbackText = ""; fallbackPrefix = ""
+        dictationActive = false; localSubtitle = ""; fallbackText = ""; fallbackPrefix = ""
         dictationCancel()
+        stopBoardBridge()
     }
     /// 豆包这轮的结果：有字就用它，没字就把本地并行听的那份顶上。
     func finishDictation(_ text: String?) {
         guard dictationActive else { return }
-        dictationActive = false
+        dictationActive = false; localSubtitle = ""
         // 收尾成功时那边已经结束了；失败也一律叫停，不能让它继续往接收框里打字。
         dictationCancel()
+        stopBoardBridge()
         // 豆包从按下那一声就开始收，名字可能还在它或本地那份里；进正文前统一剥掉。
         let dictated = DesktopVoiceTurn.dictated(text ?? "", wake: settings.wakeWord)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         dictationHeard = 0
         if !dictated.isEmpty {
+            usedDictation = true
             fallbackText = ""; fallbackPrefix = ""
             body = dictated; prefix = dictated; partial = ""; bodyAt = now; lastVoice = now
             status = "正在听"
@@ -550,11 +746,36 @@ final class DesktopVoice: NSObject {
         // 豆包没接上：换成本地这份，让既有的停顿规则收尾，不把人后半句裁掉。
         body = fallback; prefix = ""; partial = ""; bodyAt = now; lastVoice = now - 0.1
         status = "正在听 · 本机"
+        present(listeningTitle, body)
     }
-    /// 豆包收音期间的本地转写只存不用，留给接管失败时一份完整的。
+    /// 真实输入一旦出现就永久接管本轮字幕，避免组合文字短暂清空时旧预览闪回。
+    private func observePanel(_ count: Int) {
+        if count > dictationHeard {
+            if dictationHeard == 0 {
+                panelFirstMs = Int((now - turnAt) * 1000)
+                localSubtitle = ""
+            }
+            dictationHeard = count; dictationHeardAt = now
+        }
+    }
+    /// 识别回调直接刷新字幕，无需等待输入法建立焦点、回放预滚和首次出字。
     private func absorbFallback(_ text: String, final: Bool) {
-        let candidate = [fallbackPrefix, text].filter { !$0.isEmpty }.joined(separator: "，")
-        if candidate != fallbackText { fallbackText = candidate }
+        let candidate = DesktopVoiceTurn.joinSegments(fallbackPrefix, text)
+        if candidate != fallbackText {
+            fallbackText = candidate
+            if dictationHeard == 0 {
+                observePanel(dictationCharacters())
+                if dictationHeard == 0 {
+                    let preview = DesktopVoiceTurn.dictated(candidate, wake: settings.wakeWord)
+                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    if preview != localSubtitle {
+                        localSubtitle = preview
+                        if localFirstMs < 0 && !preview.isEmpty { localFirstMs = Int((now - turnAt) * 1000) }
+                        refreshDictationSubtitle()
+                    }
+                }
+            }
+        }
         if final { fallbackPrefix = candidate; stopRecognition(); beginRecognition() }
     }
     /// 重新呼叫是开始新输入，不是执行旧半句；旧正文与票据先入队才可替换。
@@ -567,11 +788,11 @@ final class DesktopVoice: NSObject {
     private func append(_ raw: String, final: Bool) {
         let text = DesktopVoiceTurn.normalize(raw, wake: settings.wakeWord)
         partial = text
-        let next = [prefix, text].filter { !$0.isEmpty }.joined(separator: "，")
+        let next = DesktopVoiceTurn.joinSegments(prefix, text)
         if next != body { body = next; bodyAt = now; lastVoice = now }
         // 名字后面接着说了话，那声应答就不必再出了。
         if !body.isEmpty { ackPending = false }
-        status = "正在听"; present("正在听", body)
+        status = "正在听"; present(listeningTitle, body)
         if final {
             prefix = body; partial = ""
             if finishing { commitFinal(); return }
@@ -628,14 +849,24 @@ final class DesktopVoice: NSObject {
     }
     private func tick() {
         guard running else { return }
-        if !LockScreenInput.locked { cloudBroken = false }
+        if cloudBroken && !LockScreenInput.locked { cloudBroken = false }
         // 云端识别要联网：一直在说话却迟迟不出字，就当这条路不可用，退回本机，不让锁屏干等。
-        if LockScreenInput.locked, !cloudBroken, capturing, body.isEmpty, segmentSpoke,
-           now - lastVoice < 0.6, now - turnAt > 3 {
+        if !cloudBroken, capturing, body.isEmpty, segmentSpoke,
+           now - lastVoice < 0.6, now - turnAt > 3, LockScreenInput.locked {
             cloudBroken = true; stopRecognition(); beginRecognition()
         }
-        if DesktopVoiceTurn.wantsSystemFallback(linked: keyboardLinked, usingSystem: source == .system,
+        // 豆包收尾要等语音窗关闭和文字稳定；这段静默不是 Cardputer 失联，不能抢先取消听写。
+        if source == .board && !dictationActive && now - boardAt > 1.2 {
+            returnToWake()
+            receivedAudio = false
+            if keyboardLinked && !settings.dictationEnabled { useKeyboard() } else { useSystem() }
+        }
+        if source != .board && DesktopVoiceTurn.wantsSystemFallback(linked: keyboardLinked, usingSystem: source == .system,
                                                 silentFor: now - keyboardLostAt) { useSystem() }
+        if source == .system || yieldedMic, now >= dictationCheckAt {
+            dictationCheckAt = now + 0.25
+            updateDictationPriority()
+        }
         if ackPending {
             if !body.isEmpty { ackPending = false }
             else if now >= ackAt && now - lastVoice >= DesktopVoiceTurn.ackDelay {
@@ -663,7 +894,9 @@ final class DesktopVoice: NSObject {
             }
         }
         if !capturing && !speaking() && !deferredTasks.isEmpty {
-            let task = deferredTasks.removeFirst(); presentTask(task); announce(task)
+            let task = deferredTasks.removeFirst()
+            presentTask(task)
+            announce(task)
         }
         // 窗口开合时刷新待机提示：开着写“直接说就行”，过期回到“等待小E”，不留过时的状态。
         let open = conversationOpen
@@ -672,7 +905,10 @@ final class DesktopVoice: NSObject {
             if draft.isEmpty { status = waiting }
         }
         guard capturing else {
-            if request != nil && now - idleAt > 40 { stopRecognition() }
+            // 避开正在说的首个词，持续噪声最多延后五秒。
+            if request != nil, now - idleAt > 40, now - lastActivity > 1 || now - idleAt > 45 {
+                beginRecognition()
+            }
             return
         }
         if now - turnAt > 90 { if dictationActive { finishDictation(nil) } else { commitFinal() }; return }
@@ -680,7 +916,7 @@ final class DesktopVoice: NSObject {
             if !body.isEmpty {
                 // 名字后面接着说了：一句话唤醒，本机识别听完整句，不再交给豆包。
                 handoffPending = false; oneShotCount += 1
-            } else if now >= handoffAt && now - lastVoice >= DesktopVoiceTurn.oneShotGrace {
+            } else if now >= handoffAt {
                 handoffPending = false
                 if beginDictation() { return }
                 // 豆包没就绪：本机接着听，补上那声应答。
@@ -692,12 +928,13 @@ final class DesktopVoice: NSObject {
         if dictationActive {
             if now - dictationAt > DesktopVoiceTurn.dictationBudget { finishDictation(nil); return }
             let panel = dictationCharacters()
-            if panel > dictationHeard { dictationHeard = panel; dictationHeardAt = now }
+            observePanel(panel)
             let heard = max(fallbackText.trimmingCharacters(in: .whitespacesAndNewlines).count, panel)
             // “还在说”有两个证据：麦克风还有声音，或豆包接收框还在出字，任一个在动就不算说完。
             // 播报静音期掐掉声学那一路，豆包接管时本地也可能听不到同一只麦克风，
             // 只盯声音的话，人正说着也会被当成静默、两秒就被松手截断。
-            let spokeAt = max(lastVoice, dictationHeardAt)
+            // 板端预滚和实时包会排在播放队列里；声音真正送进 BlackHole 前不能判静默。
+            let spokeAt = max(lastVoice, dictationHeardAt) + boardBridgePendingSeconds()
             // 一个字都没听到（可能还在想）就给足宽限；已经开口了就按同一套停顿规则。
             let tolerance = heard == 0 ? 6 : DesktopVoiceTurn.dictationPause(String(repeating: "字", count: heard))
             // 唤醒后一直没人说话：不抱着麦克风干等，直接回到待唤醒。
@@ -720,11 +957,53 @@ final class DesktopVoice: NSObject {
             finishing = true; finishAt = now; request?.endAudio()
         }
     }
+    private func startBoardBridge() -> Bool {
+        let history = boardHistory.flatMap { $0 }
+        boardHistory.removeAll(keepingCapacity: true)
+        boardHistoryCount = 0
+        #if DESKTOP_VOICE_TEST
+        guard testBoardBridgeStart?() ?? true else { return false }
+        #else
+        guard boardBridge.start() else { return false }
+        #endif
+        appendBoardBridge(history)
+        return true
+    }
+    private func appendBoardBridge(_ samples: [Float]) {
+        #if DESKTOP_VOICE_TEST
+        if !samples.isEmpty { testBoardBridgeAppends.append(samples) }
+        #else
+        boardBridge.append(samples)
+        #endif
+    }
+    private func rememberBoard(_ samples: [Float]) {
+        guard !samples.isEmpty else { return }
+        boardHistory.append(samples)
+        boardHistoryCount += samples.count
+        while boardHistoryCount > boardHistoryLimit, !boardHistory.isEmpty {
+            boardHistoryCount -= boardHistory.removeFirst().count
+        }
+    }
+    private func stopBoardBridge() {
+        #if DESKTOP_VOICE_TEST
+        testBoardBridgeStops += 1
+        #else
+        boardBridge.stop()
+        #endif
+    }
+    private func boardBridgePendingSeconds() -> TimeInterval {
+        #if DESKTOP_VOICE_TEST
+        return testBoardBridgePendingSeconds
+        #else
+        return boardBridge.pendingSeconds
+        #endif
+    }
     private func returnToWake() {
         cancelDictation()
         if replying { replying = false; replyTaskID = nil }
         handoffPending = false; following = false
         stopRecognition(); capturing = false; finishing = false; body = ""; prefix = ""; partial = ""
+        resetBoardSources()
         ackPending = false
         status = waiting; present("", ""); applyHandback()
     }
@@ -744,19 +1023,40 @@ final class DesktopVoice: NSObject {
     private func commitFinal() {
         let text = DesktopVoiceTurn.command(body)
         stopRecognition(); capturing = false; finishing = false; body = ""; prefix = ""; partial = ""
+        resetBoardSources()
         let reply = replying ? replyTaskID : nil
         let followed = following && reply == nil
         replying = false; replyTaskID = nil; following = false; handoffPending = false
         guard !text.isEmpty else { returnToWake(); return }
+        if LockScreenInput.locked, ["解锁", "解锁电脑", "帮我解锁电脑", "解锁屏幕"].contains(DesktopVoiceTurn.bare(text)) {
+            respondLocally("请打开手机上的 PocketDesk，点解锁电脑并验证身份。")
+            return
+        }
         // 连续对话窗口里没喊名字听到的话：不像在跟它说（闲聊、旁人说话、只是应声）就当没听见，并且立刻关窗，
         // 免得一屋子人说话时它一句接一句地误接。
-        if followed && !DesktopVoiceTurn.addressed(text) {
+        let micFollow = now < micReplyUntil && ["那现在呢", "现在呢", "这次呢", "这回呢", "那这次呢", "再试试"].contains(DesktopVoiceTurn.bare(text))
+        micReplyUntil = 0
+        if followed && !micFollow && !DesktopVoiceTurn.addressed(text) {
             followRejects += 1; closeConversation(); returnToWake(); return
         }
         applyHandback()
+        if let question = micFollow ? .source : DesktopVoiceTurn.micQuestion(text),
+           question == .source || reply == nil {
+            let prefix = question == .check ? "听到了，" : ""
+            let phrase = turnSource == .none ? "这次没记录到收音来源" : prefix + "这句是" + turnSource.rawValue + "听到的"
+            respondLocally(usedDictation ? "唤醒我的是" + turnSource.rawValue + "，后面这句是豆包听写的" : phrase)
+            micReplyUntil = max(now, muteUntil) + 20
+            return
+        }
         // 正在等他回答时，“好的”“嗯”就是答案，不能当成闲聊吞掉；退下、别说了照常就地处理。
         if let local = DesktopVoiceTurn.local(text), reply == nil || !DesktopVoiceTurn.casual(local) {
             answer(local); return
+        }
+        if DesktopVoiceTurn.asksProgress(text) {
+            let recent = !LockScreenInput.locked && now - lastTaskAt <= DesktopVoiceTurn.followUpWindow
+            let task = recent && !lastTaskID.isEmpty ? TaskStore.task(id: lastTaskID) : nil
+            respondLocally(Self.progress(task))
+            return
         }
         answering = reply
         submit(text)
@@ -775,6 +1075,27 @@ final class DesktopVoice: NSObject {
         if DesktopVoiceTurn.endsConversation(kind) { closeConversation() } else { extendConversation(from: muteUntil) }
         returnToWake()
     }
+    private func respondLocally(_ phrase: String) {
+        stopSpeaking()
+        muteUntil = now + feedback(phrase) + echoTail
+        extendConversation(from: muteUntil)
+        returnToWake()
+    }
+
+    static func progress(_ task: AgentTask?) -> String {
+        guard let task else { return "我这边查不到最近的语音任务" }
+        switch task.status {
+        case .accepted: return "收到了，还没开始"
+        case .running: return "还在处理，结果没出来"
+        case .verifying: return "正在核对结果，还不能确定"
+        case .needsInput: return DesktopVoiceTurn.spokenQuestion(task.result) ?? "还得等你确认一下"
+        case .submitted: return "已经尝试提交，还没确认对方收到"
+        case .failed: return DesktopVoiceTurn.spokenReason(task.error) ?? "上一件事没办成"
+        case .abandoned: return "上次停止等待了，结果还不确定"
+        case .succeeded: return DesktopVoiceTurn.speakable(task.result) ?? "上一条任务显示已完成"
+        }
+    }
+
     private func submit(_ text: String) {
         do {
             try keep(text)
@@ -805,6 +1126,14 @@ final class DesktopVoice: NSObject {
             presentTask(task)
         } catch { draft = text; try? keep(text); status = "接收结果未确认，输入已保留；重试会核对原任务。" }
     }
+    func requestPhoneUnlock(taskId: String) {
+        guard settings.enabled, settings.allowLocked, pendingTasks.contains(taskId),
+              !capturing, LockScreenInput.locked else { return }
+        if taskID == taskId { receiptPending = false }
+        stopSpeaking()
+        muteUntil = now + feedback("电脑锁着，请用手机打开 PocketDesk，解锁后确认继续。") + echoTail
+    }
+
     /// 任务还在跑：先把“这就去办”说出去，完成时再报结果。
     private func speakReceipt() {
         let phrase = DesktopVoiceTurn.outcome(.receipt, avoiding: lastOutcome, roll: Int.random(in: 0..<64))
@@ -841,7 +1170,7 @@ final class DesktopVoice: NSObject {
         let verdict: DesktopVoiceTurn.Verdict = task.status == .succeeded ? .succeeded
             : (task.status == .needsInput || (task.status == .failed && awaiting) ? .needsInput : .failed)
         let recovery = task.recovery.map { String(describing: $0.kind) }
-        let outcome = DesktopVoiceTurn.outcome(verdict, answered: DesktopVoiceTurn.answered(task.result), recovery: recovery)
+        let outcome: DesktopVoiceTurn.Outcome = task.status == .submitted ? .unconfirmed : DesktopVoiceTurn.outcome(verdict, answered: DesktopVoiceTurn.answered(task.result), recovery: recovery)
         // 要他定夺时先把问题本身问出来；带编号的候选不能被当成“读数”念成半句。
         let question = outcome == .needsInput && (recovery == nil || recovery == "clarification")
             ? DesktopVoiceTurn.spokenQuestion(task.result) : nil
@@ -853,12 +1182,13 @@ final class DesktopVoice: NSObject {
         // 附带条件的结果（例如只有历史读数）也照念，念完那句就够，不必再报状态。
         var spoken = question ?? summary ?? ((outcome == .succeeded || outcome == .answered)
             ? DesktopVoiceTurn.speakable(task.result) : nil)
+        if task.status == .submitted { spoken = Self.progress(task) }
         if spoken == nil, outcome != .succeeded, outcome != .answered,
            DesktopVoiceTurn.hasNumber(task.result ?? "") {
             spoken = DesktopVoiceTurn.speakable(task.result)
         }
         // 他能立刻看见的事，办成了就不吭声；只有失败或要他定夺时才说话。
-        if DesktopVoiceTurn.perceivable(task.text), outcome == .succeeded || outcome == .unconfirmed { return }
+        if DesktopVoiceTurn.perceivable(task.text), outcome == .succeeded, source != .board { return }
         // 还是没有可念的：失败念原因、长回答念第一句结论，都挑不出才用固定短句。
         if spoken == nil {
             spoken = DesktopVoiceTurn.conversational(outcome, recovery: recovery,
@@ -908,10 +1238,18 @@ final class DesktopVoice: NSObject {
         presentTask(task)
         if settings.enabled && !running { start(requestPermission: false) }
     }
+    func submitWatcher(_ text: String) throws {
+        guard !LockScreenInput.locked, canWake(), !capturing, taskID == nil, draft.isEmpty,
+              !externalDictationRecording(), !text.isEmpty else { throw CocoaError(.userCancelled) }
+        let task = try submitUnlocked(text, UUID().uuidString)
+        taskID = task.id; pendingTasks.insert(task.id); lastTaskID = task.id; lastTaskAt = now; submittedCount += 1
+        presentTask(task)
+        if settings.enabled && !running { start(requestPermission: false) }
+    }
     func sendParked() throws {
         guard !LockScreenInput.locked, let record = DesktopVoiceSettings.parkedRecord() else { throw CocoaError(.userCancelled) }
         let task = try submitUnlocked(record.text, record.requestID)
-        taskID = task.id; pendingTasks.insert(task.id); lastTaskID = task.id; submittedCount += 1
+        taskID = task.id; pendingTasks.insert(task.id); lastTaskID = task.id; lastTaskAt = now; submittedCount += 1
         try DesktopVoiceSettings.saveParked(nil); parked = DesktopVoiceSettings.parked()
         presentTask(task)
         if settings.enabled && !running { start(requestPermission: false) }

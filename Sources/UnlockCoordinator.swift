@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 CryptoKit 的 P256/SHA256、Foundation；消费 UnlockConfig/UnlockStateFile、UnlockCredentialStore、LockStateProviding、UnlockInputExecuting（LockScreenInput 适配）与 UnlockWebAuthn 验签。
- * [OUTPUT]: 验签通过后通过 onBeforeInput 请求亮屏，确认解锁后调用 onUnlocked；提供解锁挑战、配对、撤销与签名结果，保留输入边界的具体失败原因。
+ * [OUTPUT]: 向语音续办提供只读授权代际，验签通过后通过 onBeforeInput 请求亮屏，确认解锁后调用 onUnlocked；提供解锁挑战、配对、撤销与签名结果，保留输入边界的具体失败原因。
  * [POS]: Sources 的快捷解锁状态机；UnlockNativeHTTP 消费原生签名入口，UnlockPanel 消费配对与撤销入口；授权字段绑定本机挑战记录，保留旧 WebAuthn 协议实现但生产不启动 relay。
  * [NATIVE]: 原生签名使用独立协议域与凭据类型，共用一次性挑战、撤销和逐键授权执行。
  * [REVIEW]: 授权代际覆盖撤销、断线和密码删除；逐键核验凭据/用户/锁屏，签名封套保留原始字节，配对决定单独回执。
@@ -118,7 +118,7 @@ final class UnlockCoordinator {
         return currentGeneration
     }
 
-    private func currentAuthorizationEpoch() -> UInt64 {
+    func currentAuthorizationEpoch() -> UInt64 {
         mutex.lock(); defer { mutex.unlock() }; return authorizationEpoch
     }
 

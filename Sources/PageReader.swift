@@ -1,6 +1,6 @@
 /**
- * [INPUT]: 依赖 AppKit 的 NSWorkspace 与 ApplicationServices 的 AXUIElement；读取前台浏览器的可访问性树。
- * [OUTPUT]: 对外提供 PageReader.currentPage——返回当前网页的绑定引用（浏览器/URL/标题）与可读正文。
+ * [INPUT]: 依赖 AppKit 的 NSWorkspace 与 ApplicationServices 的 AXUIElement、InputFocus 的 AX 树唤醒；读取前台浏览器的可访问性树。
+ * [OUTPUT]: 对外提供 PageReader.currentPage——返回当前网页的绑定引用（浏览器/URL/标题）与可读正文；读不到时按「没有窗口 / 窗口里没有网页区域 / 有区域但没文字」三种原因分别报错，不再糊成一句。多窗口逐个尝试，读空换下一个而不是整体判死；找不到网页区域时唤醒 Chromium 的 AX 树后有界重读一次。
  * [POS]: Sources 的 BrowserAdapter 自有实现：**只做只读读取**，不点击、不填表、不执行脚本。
  *        M1 用它替代 tt-bridge 承担网页正文读取（方案 §8.1 v1.1 决策走 tt-bridge，但其 CC BY-NC
  *        许可与内置分发冲突且未实测；在许可结论出来前用零依赖的 AX 路径交付真实只读能力）。
@@ -20,6 +20,7 @@ struct PageContent {
 enum PageReaderError: LocalizedError {
     case permissionDenied
     case noBrowser(String)
+    case noWindows
     case noWebArea
     case emptyPage
 
@@ -29,8 +30,10 @@ enum PageReaderError: LocalizedError {
             return "没有辅助功能授权，读不到网页内容。请在系统设置 → 隐私与安全性 → 辅助功能里允许 PocketDesk。"
         case .noBrowser(let name):
             return "当前前台应用（\(name)）不是浏览器，无法读取网页。请把 Chrome 或 Safari 切到前台再试。"
+        case .noWindows:
+            return "浏览器没有暴露任何窗口，可能全部最小化或在其他桌面空间。请把要读的那个窗口切到当前桌面再试。"
         case .noWebArea:
-            return "浏览器里没有找到网页内容区域，可能是新建标签页或浏览器窗口没有打开页面。"
+            return "浏览器窗口里没有找到网页内容区域，可能是新建标签页，或者页面还在加载。等一两秒再读一次。"
         case .emptyPage:
             return "读到了网页区域但没有可提取的文字，可能是纯图片页面或内容尚未加载完成。"
         }
@@ -68,9 +71,34 @@ enum PageReader {
         }
         let pid = front.processIdentifier
         let app = AXUIElementCreateApplication(pid)
-        guard let windows = Self.children(of: app, attribute: kAXWindowsAttribute), !windows.isEmpty else {
-            return .failure(.noWebArea)
+        let first = attempt(app: app, browser: name, maxCharacters: maxCharacters)
+        if let content = first.content { return .success(content) }
+        // Chromium 系在没有辅助技术证据时不建网页 AX 树，唤醒后有界重读一次。
+        // 只读路径没有已捕获的 AX 引用，重建树不会作废任何东西；节流与存活记录与输入链路共用。
+        if InputFocus.wakeAccessibilityTree(pid: pid) {
+            for _ in 0..<8 {
+                usleep(100_000)
+                let next = attempt(app: app, browser: name, maxCharacters: maxCharacters)
+                if let content = next.content { return .success(content) }
+            }
         }
+        if first.sawWebArea { return .failure(.emptyPage) }
+        return .failure(first.sawWindows ? .noWebArea : .noWindows)
+    }
+
+    private struct Attempt {
+        var content: PageContent?
+        /// 窗口列表是否读到了——读不到和"读到但里面没有网页区域"是两回事，不能糊成同一句话。
+        var sawWindows = false
+        var sawWebArea = false
+    }
+
+    private static func attempt(app: AXUIElement, browser: String, maxCharacters: Int) -> Attempt {
+        var result = Attempt()
+        guard let windows = Self.children(of: app, attribute: kAXWindowsAttribute), !windows.isEmpty else {
+            return result
+        }
+        result.sawWindows = true
         // 先看焦点窗口，其次按顺序找：多窗口时"用户正在看的那页"通常在焦点窗口。
         var ordered = windows
         var focusedValue: CFTypeRef?
@@ -80,17 +108,21 @@ enum PageReader {
         }
         for window in ordered {
             guard let area = Self.findWebArea(element: window, depth: 0) else { continue }
+            result.sawWebArea = true
             let url = Self.attribute(kAXURLAttribute, of: area) ?? Self.firstURL(in: window) ?? ""
             let title = Self.attribute(kAXTitleAttribute, of: window) ?? Self.attribute(kAXTitleAttribute, of: area) ?? ""
             var budget = maxCharacters
             var nodes = 0
             let text = Self.collectText(element: area, depth: 0, budget: &budget, nodes: &nodes)
-            guard !text.isEmpty else { return .failure(.emptyPage) }
-            let binding = PageBinding(browser: name, windowId: nil, tabId: nil,
+            // 这个窗口读空就换下一个窗口：多窗口时后台窗口常是空白页或新标签页，
+            // 旧实现在这里直接 return，第一个窗口读空就整体判死，焦点窗口里真正的页面根本没机会读。
+            guard !text.isEmpty else { continue }
+            let binding = PageBinding(browser: browser, windowId: nil, tabId: nil,
                                       url: url, title: title, observedAt: Date().timeIntervalSince1970)
-            return .success(PageContent(binding: binding, text: text, truncated: budget <= 0))
+            result.content = PageContent(binding: binding, text: text, truncated: budget <= 0)
+            return result
         }
-        return .failure(.noWebArea)
+        return result
     }
 
     // MARK: AX 遍历

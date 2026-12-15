@@ -1,11 +1,9 @@
 /*
  * [INPUT]: console.html 的既有主题令牌及文件/解锁卡片。
- * [OUTPUT]: 常用操作入口、可读文件状态与分步解锁配置的响应式布局。
+ * [OUTPUT]: 扫码区下方的统一投屏按钮，四区导航与双栏传输首页，常用操作入口、可读文件状态与分步解锁配置的响应式布局。
  * [POS]: 控制台增量样式，不改变手机工作台与全局主题。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
-.console-shortcuts { display:flex; flex-wrap:wrap; gap:12px; margin:20px 0; }
-.console-shortcuts a { text-decoration:none; }
 .console-file-row { display:flex; gap:16px; align-items:center; justify-content:space-between; padding:12px 0; border-bottom:1px solid var(--line); }
 .console-file-row strong { overflow-wrap:anywhere; min-width:0; }
 .console-file-row .hint { flex-shrink:0; }
@@ -28,3 +26,42 @@
 
 .console-pair-content { display:grid; grid-template-columns:200px minmax(0,1fr); gap:24px; align-items:center; }
 @media(max-width:560px) { .console-pair-content { grid-template-columns:1fr; gap:12px; } }
+
+/* 分区共用一份 DOM，切换不销毁上传、配对与编辑状态。 */
+main { max-width:1016px; padding-top:30px; gap:16px; }
+main > .off-page, .access-warning, #usbStatus:empty { display:none; }
+main:has(#authState.bad):not(:has([data-page="system"][aria-current])) .access-warning {
+  display:block; color:var(--accent); font-size:13px; text-decoration:none;
+}
+.desk-nav { display:flex; gap:28px; border-bottom:1px solid var(--line-strong); }
+.desk-nav a { font-size:14px; font-weight:500; color:var(--muted); padding:12px 1px; text-decoration:none; border-bottom:2px solid transparent; margin-bottom:-1px; }
+.desk-nav a:hover, .desk-nav a[aria-current] { color:var(--accent); }
+.desk-nav a[aria-current] { font-weight:650; border-color:currentColor; }
+main > section.card { border-radius:14px; min-width:0; scroll-margin-top:18px; }
+main > .card h2 { font-size:16px; margin-bottom:8px; }
+.cast-entry { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:10px; margin-top:14px; }
+.cast-entry .hint { margin:0; }
+.usb-info { display:flex; gap:14px; align-items:flex-start; }
+.usb-info svg { flex:none; color:var(--accent); }
+.usb-info .hint { margin:0; line-height:1.65; }
+#usbImport { margin:16px 0 0 40px; }
+#connect-card #connect { flex-direction:column; gap:4px; align-items:center; text-align:center; }
+#connect-card #connect .qr-item { align-items:center; max-width:100%; }
+#connect-card #qr-ip { width:196px; height:196px; padding:10px; margin:8px auto; }
+#connect-card .connection-fallback { text-align:center; margin-top:8px; }
+#connect-card .connect-info { flex:auto; min-width:0; }
+#phone-files-card .console-file-drop { min-height:132px; padding:16px; background:transparent; }
+#phone-files-card .console-file-drop.is-dragging { background:var(--accent-soft); }
+@media(min-width:800px) {
+  main:has([data-page="home"][aria-current]) { display:grid; grid-template-columns:minmax(0, 0.92fr) minmax(0, 1.08fr); }
+  main > header, .desk-nav, .access-warning { grid-column:1 / -1; }
+  #connect-card { grid-row:span 2; }
+}
+@media(max-width:660px) {
+  main { padding:18px 14px 36px; gap:12px; }
+  main > header { flex-wrap:wrap; }
+  .header-tools { margin:0; gap:6px; flex-wrap:wrap; }
+  .desk-nav { gap:0; justify-content:space-between; }
+  .desk-nav a { font-size:12px; }
+  main > section.card { padding:16px; }
+}

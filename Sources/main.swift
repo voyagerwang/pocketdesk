@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 原生解锁依赖 NativeTLSIdentity/UnlockNativeHTTP/UnlockPanel；依赖 AppKit 的 NSApplication/NSWorkspace 与 Foundation 的 FileManager/ProcessInfo；消费 PhoneFilePicker 原生多选入口及 TargetStore/Server/WSServer/FrameServer/PointerExecutor 与 SpriteDesk 离线球体资源的装配。
+ * [INPUT]: WatcherLink 按独立密钥启用，接入 PhoneImport 本机 USB 导入，通过 VoiceUnlockGate 衔接原生解锁与语音桌面任务，原生解锁依赖 NativeTLSIdentity/UnlockNativeHTTP/UnlockPanel；依赖 AppKit 的 NSApplication/NSWorkspace 与 Foundation 的 FileManager/ProcessInfo；消费 PhoneCasting 统一面板与 PhoneFilePicker 原生多选入口及 TargetStore/Server/WSServer/FrameServer/PointerExecutor 与 SpriteDesk 离线球体资源的装配。
  * [OUTPUT]: 对外提供 PocketDesk 启动引导：web 根目录定位、端口选择（VOICE_DECK_PORT 环境变量）、辅助功能授权提示、HTTP、控制与独立画面服务启动与 Dock 应用身份（AppDelegate）。
  * 安全边界：锁屏密码仅走 HTTPS 专用执行器，普通输入在锁屏时受阻；安全监听共享原控制租约。
  * [POS]: Sources 的唯一入口与组装根；其余文件都是可独立理解的职责模块，本文件不再包含任何业务逻辑。
@@ -148,12 +148,13 @@ let unlockCoordinator = UnlockCoordinator(credentials: unlockCredentials, config
 unlockCoordinator.onUnlocked = { Util.wakeDisplay() }
 unlockCoordinator.onBeforeInput = { Util.wakeDisplay() }
 let nativeUnlock = UnlockNativeHTTP(coordinator: unlockCoordinator)
+if secureTransport != nil { nativeUnlock.voiceGate = VoiceUnlockGate(coordinator: unlockCoordinator) }
 let manualUnlock = ManualUnlockHTTP()
 manualUnlock.onBeforeInput = { Util.wakeDisplay() }
 server.manualUnlock = manualUnlock
 server.nativeUnlock = nativeUnlock
 UnlockPanelController.shared.bind(coordinator: unlockCoordinator, credentials: unlockCredentials, native: nativeUnlock)
-server.consoleActions = ConsoleActions(coordinator: unlockCoordinator, native: nativeUnlock, configured: { secureTransport != nil })
+server.consoleActions = ConsoleActions(coordinator: unlockCoordinator, native: nativeUnlock, configured: { secureTransport != nil }, showCasting: { PhoneCasting.shared.openPanel() })
 // HTTP 回调来自网络队列；AppKit 窗口必须交回主线程，不能拖垮整个服务。
 server.quickUnlockPanel = { DispatchQueue.main.async { UnlockPanelController.shared.show() } }
 server.quickUnlockStatus = { [
@@ -173,7 +174,9 @@ if #available(macOS 14.0, *) {
 // 服务都起来之后再看门：网络工作线程被 securityd 占死时，由主线程把 App 重启回来。
 ServerWatchdog.start(port: selectedPort)
 // 桌面小精灵反馈面板：装配细节在 SpriteDesk（展示会话 + 任务只读投影 → 原生面板）。
-SpriteDesk.install(webRoot: root.appendingPathComponent("Web"))
+SpriteDesk.install(webRoot: root.appendingPathComponent("Web"), voiceGate: nativeUnlock.voiceGate)
+let watcherLink = WatcherLink()
+watcherLink.start()
 let consoleURL = URL(string: "http://localhost:\(selectedPort)/console")!
 print("PocketDesk 已启动。控制台：\(consoleURL.absoluteString)（触控板通道 ws:\(wsPort)）")
 // 首次运行或尚未授权时，自动打开电脑端控制台引导流程。
@@ -184,4 +187,7 @@ let launcherDelegate = AppDelegate(consoleURL: consoleURL)
 application.delegate = launcherDelegate
 application.setActivationPolicy(.regular)
 PhoneFilePicker.shared.installMenu()
+#if canImport(PhoneMTP)
+PhoneImport.shared.monitor()
+#endif
 application.run()

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Foundation 的 Chrome 配置文件书签树与 AppKit 的 NSWorkspace。
- * [OUTPUT]: 提供实时书签读取、归一化名称匹配、候选检索与按配置文件隔离 ID 打开书签。
+ * [OUTPUT]: 提供实时书签读取、归一化名称匹配、候选检索与按配置文件隔离 ID 打开书签；归一化会剥掉书签名里的零宽与格式字符（飞书/钉钉文档链接常带成串 U+200B/U+202C/U+2062/U+FEFF，不剥则这些书签在精确全等比较下永久匹配不上）。
  * [POS]: Sources 的本机书签适配层；AgentRunner/AgentQuickOpen 读取真实目标，打开前重新核对 ID，不把系统接收请求说成网页加载完成。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -9,8 +9,19 @@ import Foundation
 
 /// Read Chrome's on-disk bookmark tree afresh; IDs include the profile to avoid collisions.
 enum ChromeBookmarks {
+    /// 书签名里常见的零宽与格式字符（飞书/钉钉文档链接尤其爱带）。不剥掉的话，
+    /// 这些书签在精确全等比较下永远匹配不上——实测本机 1236 条里有 19 条带成串的 U+200B/U+202C/U+2062/U+FEFF。
+    private static let invisible: CharacterSet = {
+        var set = CharacterSet(charactersIn: "\u{00AD}\u{180E}\u{200B}\u{200C}\u{200D}\u{200E}\u{200F}"
+            + "\u{202A}\u{202B}\u{202C}\u{202D}\u{202E}\u{2060}\u{2061}\u{2062}\u{2063}\u{2064}"
+            + "\u{2066}\u{2067}\u{2068}\u{2069}\u{FEFF}")
+        set.formUnion(.controlCharacters)
+        return set
+    }()
+
     static func normalized(_ name: String) -> String {
-        name.trimmingCharacters(in: .whitespacesAndNewlines)
+        name.components(separatedBy: invisible).joined()
+            .trimmingCharacters(in: .whitespacesAndNewlines)
             .precomposedStringWithCanonicalMapping.lowercased()
     }
 

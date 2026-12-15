@@ -1,6 +1,6 @@
 """
 [INPUT]: 完整控制台与隔离文件/解锁接口替身。
-[OUTPUT]: 默认 IP 连接在接收者请求阻塞时仍更新、名称入口默认折叠、凭据不展示、服务失败撤下旧码且恢复重现，以及文件发送、密码保存、配对核对与撤销的真实点击验证。
+[OUTPUT]: 单一投屏入口只打开本机面板，四区切换与导入面板路由，默认 IP 连接在接收者请求阻塞时仍更新、名称入口默认折叠、凭据不展示、服务失败撤下旧码且恢复重现，以及文件发送、密码保存、配对核对与撤销的真实点击验证。
 [POS]: 不接触真实密码/设备配置，网络请求严格截留在测试页。
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 """
@@ -20,6 +20,7 @@ with sync_playwright() as p:
   path=urlparse(r.request.url).path
   if path.startswith('/api/console/') and r.request.method=='POST':
    assert r.request.headers['x-pocketdesk-console']=='1';writes.append(path)
+   if path in ('/api/console/files/import','/api/console/casting'):return r.fulfill(json={'ok':True})
    if path.endswith('/files/pick'):
     files.append({'name':'测试文件.pdf','size':1048576,'accepted':False});return r.fulfill(json={'message':'已准备好，等待手机接收。'})
    if path.endswith('/files/upload/start'):
@@ -81,6 +82,14 @@ with sync_playwright() as p:
  page.wait_for_function('document.querySelector("#sendFileList").textContent.includes("2个文件")')
  assert uploads['meta']==[{'name':'甲.txt','size':5},{'name':'空.txt','size':0}]
  assert [(c['index'],c['offset']) for c in uploads['chunks']]==[(0,0),(0,3),(1,0)]
+ assert not page.locator('#quick-unlock-card').is_visible()
+ page.get_by_role("button",name="投屏",exact=True).click()
+ page.wait_for_function('document.querySelector("#castStatus").textContent.includes("已打开")')
+ assert writes.count('/api/console/casting')==1
+ page.locator('#usbImport').click()
+ page.wait_for_function('document.querySelector("#usbStatus").textContent.includes("PocketDesk")')
+ assert writes.count('/api/console/files/import')==1
+ page.locator('[data-page="system"]').click()
  assert page.locator('#quEnabled').is_disabled()
  page.locator('#quPassword').fill('fixture-password');page.locator('#quPasswordForm button').click()
  page.wait_for_function('!document.querySelector("#quEnabled").disabled');assert page.locator('#quPassword').input_value()==''
@@ -92,6 +101,7 @@ with sync_playwright() as p:
  page.locator('#quPairConfirm').click();page.wait_for_function('document.querySelector("#quDevices").textContent.includes("我的手机")')
  page.once('dialog',lambda d:d.accept());page.locator('#quDevices button').click();page.wait_for_function('document.querySelector("#quDevices").textContent.includes("尚未")')
  assert page.locator('#quOpen').count()==0
+ page.locator('[data-page="home"]').click()
  page.locator('#phone-files-card').screenshot(path='/tmp/pd-web-send-files.png')
  page.set_viewport_size({'width':390,'height':844});assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
  assert not errors,errors;browser.close()

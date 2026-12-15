@@ -1,13 +1,24 @@
 /**
  * [INPUT]: 配置唤醒词、单轮转写、单调时间和声学活动；不访问设备或任务。
- * [OUTPUT]: 仅语音对话策略，不提供声纹注册或分段； 追问/失败原因/长回答要点的口语挑句与闲聊就地回应（招呼按时段、自我介绍、夸奖、应一声不回）；唤醒分段/同段重复识别去重、转写入口的唤醒名剥离、自适应停顿、麦克风兜底时机与文案策略；仅新唤醒片段可重开输入，不把转写修订当作再次呼叫。
- * [POS]: 自动语音的纯判定层；麦克风只供样本、识别只供转写，发声、提交与锁屏授权由 DesktopVoice 管理。
+ * [OUTPUT]: 影视投屏状态口播、收音来源与试音问题本地识别，进度短问只核对、在场询问直接应声、短寒暄缩短等待；仅语音对话策略，不提供声纹注册或分段； 追问/失败原因/长回答要点的口语挑句与闲聊就地回应（招呼按时段、自我介绍、夸奖、应一声不回）；唤醒分段/同段重复识别去重、识别服务重发分段与整句重复折叠、转写入口的唤醒名剥离、识别提示词与唤醒名残片判定、自适应停顿、麦克风兜底时机与文案策略；仅新唤醒片段可重开输入，不把转写修订当作再次呼叫。
+ * [POS]: 自动语音的纯判定层；明确指出刚才没建成或补做原任务的语句交给 DesktopVoice 接回近时任务，发声、提交与锁屏授权仍由协调层管理。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 import Foundation
 
 enum DesktopVoiceTurn {
     struct WakePart { let before: String; let body: String }
+    /// 给本机识别器的领域词。唤醒词的全部已知写法都要给，否则“小E”常被听成“小艺”或只剩“小”。
+    static func recognitionHints(wake: String) -> [String] {
+        let names = wake.lowercased() == "小e" ? [wake, "小艺", "小易", "小伊"] : [wake]
+        return names + ["小精灵", "开灯", "关灯", "打开空调", "关闭空调"]
+    }
+    /// 还没听完整的唤醒名只是识别中间态，不是用户要提交的正文。
+    static func isWakeFragment(_ text: String, wake: String) -> Bool {
+        guard wake.lowercased() == "小e" else { return false }
+        let compact = text.lowercased().filter { !$0.isWhitespace && !$0.isPunctuation }
+        return compact == "小"
+    }
     static func wakeParts(_ text: String, wake: String) -> [WakePart] {
         let names = wake.lowercased() == "小e" ? ["小e", "小易", "小伊", "小艺"] : [wake.lowercased()]
         let target = names.map(NSRegularExpression.escapedPattern(for:)).joined(separator: "|")
@@ -52,6 +63,31 @@ enum DesktopVoiceTurn {
         let normalized = normalize(text, wake: wake)
         return body(normalized, wake: wake) ?? normalized
     }
+    /// 识别服务会重发上一段或给出包含上一段的修订；只合并真实的重复与包含关系，保留正常停顿。
+    static func joinSegments(_ previous: String, _ next: String) -> String {
+        let left = previous.trimmingCharacters(in: .whitespacesAndNewlines)
+        let right = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        if left.isEmpty { return right }
+        if right.isEmpty || left == right || left.hasSuffix(right) { return left }
+        if right.hasPrefix(left) { return right }
+        return left + "，" + right
+    }
+    /// 同一次识别若把整句或相邻分段说两遍，只保留一遍；不处理句中自然重复的字词。
+    static func collapseRepeated(_ text: String) -> String {
+        var value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let characters = Array(value)
+        if characters.count >= 4, characters.count.isMultiple(of: 2),
+           String(characters[..<(characters.count / 2)]) == String(characters[(characters.count / 2)...]) {
+            value = String(characters[..<(characters.count / 2)])
+        }
+        var segments: [String] = []
+        for segment in value.split(separator: "，", omittingEmptySubsequences: false).map(String.init) {
+            let trimmed = segment.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, trimmed != segments.last else { continue }
+            segments.append(trimmed)
+        }
+        return segments.joined(separator: "，")
+    }
     static func body(_ text: String, wake: String) -> String? {
         // 识别引擎几乎每次都把“小E”写成“小艺”，这几种写法都得算唤醒名，否则正文里会留着名字，指令就对不上了。
         let aliases = wake.lowercased() == "小e" ? ["小e", "小易", "小伊", "小艺"] : [wake.lowercased()]
@@ -76,10 +112,10 @@ enum DesktopVoiceTurn {
         // 已经答完、只是末尾又追问了一句的，不能报成“还没做”。
         .answered: ["查到了", "有了，你看一眼"],
         // 事情没那么快办完时先说这一句，别让人干等着。
-        .receipt: ["好的，这就去办", "行，这就办", "好，稍等我一下"],
+        .receipt: ["我还在处理，稍等一下", "还在看，等我一下"],
         .needsInput: ["有个地方要你定一下", "还得你确认一下"],
         // 动作发出去了但没核对上，既不是成功也不是没做。
-        .unconfirmed: ["已经发出去了，还没确认上", "发出去了，回执还没回来"],
+        .unconfirmed: ["结果还没确认", "暂时还没拿到确切结果"],
         .failed: ["抱歉，这个没弄成，原因在屏幕上", "这次没办成，你看一眼屏幕"],
     ]
     static func outcome(_ outcome: Outcome, avoiding previous: String? = nil, roll: Int = 0) -> String {
@@ -150,6 +186,8 @@ enum DesktopVoiceTurn {
     }
     static func speakable(_ result: String?, now: Date = Date()) -> String? {
         guard var text = result?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        if text.hasPrefix("影视投屏已") { return text }
+        if text.hasPrefix("已"), text.hasSuffix("发出格力空调红外指令。") { return "空调遥控信号发出去了" }
         // 灯/插座这种确定性的开关，直接报状态：“灯 · 开关 已设置为 true” → “灯开了”。
         if let hit = text.range(of: "^(.*?)[\\s·]*开关\\s*已设置为\\s*(true|false)", options: .regularExpression) {
             let line = String(text[hit])
@@ -385,7 +423,7 @@ enum DesktopVoiceTurn {
     static func addressed(_ raw: String) -> Bool {
         let text = bare(raw)
         guard text.count >= 2, text.count <= 60 else { return false }
-        if local(text) != nil { return true }
+        if local(text) != nil || asksProgress(text) || micQuestion(text) != nil { return true }
         if fillerOnly.contains(text) { return false }
         if followUp(text) { return true }
         if commandLeads.contains(where: { text.hasPrefix($0) }) { return true }
@@ -464,6 +502,8 @@ enum DesktopVoiceTurn {
                                    "最小化", "最大化", "全屏", "分屏", "左半", "右半", "切到", "切回"]
     static func perceivable(_ text: String) -> Bool {
         let body = bare(text)
+        if ["然后", "并且", "告诉我", "消息", "发给", "派单", "查一下", "为什么", "怎么", "总结", "了吗", "能不能"].contains(where: body.contains) { return false }
+        if body.contains("影视投屏") || body.contains("视频投屏") || body.contains("视频的投屏") { return false }
         return perceivableVerbs.contains { body.contains($0) }
     }
     /// “已请求但没确认”不是失败：关掉飞书却听到“没办成”，比不说还糟。
@@ -494,10 +534,32 @@ enum DesktopVoiceTurn {
     /// 接着上一句说的短追问：把这句接到上一件任务上，模型才看得到“多少”“那后天呢”到底在问什么。
     /// 宁窄不宽：只认明显指代上文的短句，宁可多开一条任务，也不把新指令误接成补充。
     static let followUpLead = ["那", "那如果", "还有", "还有呢", "再", "然后", "接着", "继续", "改", "换成", "改成", "别的", "其他", "是不是", "是多少", "几点", "呢"]
+    // ---------- 只识别试音与来源询问，设置、切换及复合动作继续走任务 ----------
+    enum MicQuestion { case check, source }
+    static func micQuestion(_ raw: String) -> MicQuestion? {
+        let text = bare(raw).replacingOccurrences(of: "，", with: "")
+        if ["试试", "试一下", "试音", "测试一下麦克风", "试一下麦克风", "测试收音", "麦克风测试", "一二三", "喂喂喂"].contains(text) { return .check }
+        guard text.count <= 42,
+              !["然后", "顺便", "切换", "换成", "设置", "打开", "关闭", "帮我", "录下来", "怎么", "为什么"].contains(where: text.contains)
+        else { return nil }
+        let device = ["麦克风", "话筒", "收音", "拾音", "收声", "唤醒", "收的音", "录音"].contains(where: text.contains)
+        let choice = ["谁", "哪个", "哪支", "哪一个", "哪儿", "哪里", "哪边", "哪台", "还是", "什么设备", "什么麦"].contains(where: text.contains)
+        let boardOrMac = ["开发板", "开发版", "电脑", "本机", "板子", "键盘"].contains(where: text.contains)
+        if device && choice || boardOrMac && (device || text.contains("开发板") && text.contains("电脑")) &&
+            ["吗", "是不是", "还是", "对吧"].contains(where: text.contains) { return .source }
+        return nil
+    }
+
+    static func asksProgress(_ text: String) -> Bool {
+        ["做完了吗", "办好了吗", "弄好了吗", "执行了吗", "刚才执行了吗", "发出去了吗", "发了吗", "做到哪了", "进度怎么样"].contains(bare(text))
+    }
     static func followUp(_ text: String) -> Bool {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
             .trimmingCharacters(in: CharacterSet(charactersIn: "，。！？!?、"))
+        let dispatchCorrection = #"^(?:你)?(?:好像)?(?:刚才)?(?:没(?:有)?|忘了)(?:新建|创建|派单|派发|发出去)[哦啊呀吧呗]?$|^(?:你)?(?:把)?刚才.{0,40}(?:那个|那条|这个|这条)任务(?:.{0,12})(?:建一下|再建|重试|重新派|再发)[^。！？?!]{0,16}$"#
+        if cleaned.range(of: dispatchCorrection, options: .regularExpression) != nil { return true }
         guard !cleaned.isEmpty, cleaned.count <= 12 else { return false }
+        if ["为什么", "为什么啊", "什么意思", "没听懂", "没听清", "说人话", "说具体点", "举个例子", "详细说说", "再说一遍", "简单点", "说短点", "你确定吗"].contains(cleaned) { return true }
         if followUpLead.contains(where: { cleaned.hasPrefix($0) }) { return true }
         // 自带动词或“帮我”的是完整指令，就算短也不接上文。
         let verbs = ["帮我", "请", "查", "记", "开", "关", "设", "打", "放", "发", "搜", "找", "删"]
@@ -519,16 +581,17 @@ enum DesktopVoiceTurn {
 
     /// 对助手本人说的话，不是任务：说一句就回，不派单、不走模型。
     /// “退下”派给任务，收回来的当然是“搞定了”——这种回复很诡异。
-    enum Local { case dismiss, hush, thanks, greet, identity, praise, okay }
+    enum Local { case dismiss, hush, thanks, presence, greet, identity, praise, okay }
     /// 闲聊类：只在没有待回答的问题时就地回应；正在等他回答时，“好的”“嗯”就是答案，必须交给任务。
-    static let casualKinds: Set<Local> = [.greet, .identity, .praise, .okay]
+    static let casualKinds: Set<Local> = [.presence, .greet, .identity, .praise, .okay]
     static func casual(_ kind: Local) -> Bool { casualKinds.contains(kind) }
     static let literals: [(Local, Set<String>)] = [
         (.dismiss, ["退下", "退下吧", "退下退下", "退下吧退下", "你退下", "下去吧", "你下去吧", "你走吧", "走吧", "你可以走了", "没事了", "没事了退下", "没你事了", "你可以退下了"]),
         (.hush, ["别说了", "不要说了", "闭嘴", "安静", "安静点", "别吵", "别念了", "停一下", "停下来"]),
         (.thanks, ["谢谢", "谢谢你", "谢谢啦", "多谢", "好的谢谢", "好谢谢"]),
         // 打个招呼、问它是谁、夸一句、应一声：真人不会把这些当成“任务”去办，回一句就好。
-        (.greet, ["你好", "您好", "你好呀", "在吗", "在不在", "早", "早上好", "早安", "中午好", "下午好", "晚上好", "哈喽", "哈啰"]),
+        (.presence, ["在吗", "在不在", "你在吗", "你在不在", "听得到吗", "能听见我吗"]),
+        (.greet, ["你好", "您好", "你好呀", "早", "早上好", "早安", "中午好", "下午好", "晚上好", "哈喽", "哈啰"]),
         (.identity, ["你是谁", "你叫什么", "你叫什么名字", "你是干嘛的", "你能干什么", "你会什么", "你能做什么", "你会干什么", "你都会什么"]),
         (.praise, ["真棒", "真厉害", "厉害", "好样的", "辛苦了", "辛苦", "干得好", "干得漂亮", "不错", "做得好", "太棒了"]),
         (.okay, ["好的", "好", "知道了", "嗯", "嗯嗯", "行", "收到", "明白", "明白了", "好嘞", "ok", "OK", "okay"]),
@@ -567,12 +630,13 @@ enum DesktopVoiceTurn {
     }
     /// 对助手本人的回应：只说一句，不报进度、不说“搞定”。
     static let replies: [Local: [String]] = [
-        .dismiss: ["好，我退下了", "嗯，有需要再叫我", "行，我先退下"],
+        .dismiss: ["好，需要时再叫我", "行，先不打扰你了"],
         .hush: [],
         .thanks: ["不客气", "嗯，有事叫我"],
+        .presence: ["在听，你说", "嗯，我在"],
         .greet: [],
         .identity: [],
-        .praise: ["嘿嘿，应该的", "能帮上就好", "不辛苦，还有事就叫我"],
+        .praise: ["能帮上就好", "不客气"],
         // 应一声“好的”不需要回话；再回一句“嗯”只会变成两个人互相客气。
         .okay: [],
     ]
@@ -618,6 +682,8 @@ enum DesktopVoiceTurn {
     }
     /// 换气、想词和句尾连接词都留余量；只有“执行吧”这种明说要发才提前收。
     private static func pause(_ body: String, floor: TimeInterval, ceiling: TimeInterval) -> TimeInterval {
+        if asksProgress(body) || micQuestion(body) != nil { return 0.9 }
+        if let kind = local(body), [.presence, .greet, .hush, .thanks].contains(kind) { return 0.9 }
         let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
         if ["等一下", "等一等", "先别执行", "稍等一下"].contains(text) { return 30 }
         if text.hasSuffix("执行吧") || text.hasSuffix("开始执行") { return 0.8 }
@@ -627,7 +693,7 @@ enum DesktopVoiceTurn {
     /// 收尾等待：识别服务迟迟不给最终结果时的兜底上界，到点按已听内容处理。
     static let finalizeTimeout: TimeInterval = 2.5
     static func command(_ body: String) -> String {
-        var text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        var text = collapseRepeated(body)
         if ["等一下", "等一等", "先别执行", "稍等一下"].contains(text) { return "" }
         for ending in ["，开始执行", "，执行吧", "开始执行", "执行吧"] where text.hasSuffix(ending) {
             text.removeLast(ending.count); break

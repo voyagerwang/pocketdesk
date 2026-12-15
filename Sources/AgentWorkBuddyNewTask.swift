@@ -1,6 +1,6 @@
 /**
  * [INPUT]: WorkBuddy 主窗/独立窗的 AX 身份、共享新建导航/空框核验与受租约保护的指针执行器。
- * [OUTPUT]: 保留旧会话与主窗新页草稿，返回独立新任务的精确输入框及窗口绑定；主窗有草稿时使用原生“在独立窗口中打开”，不清空、不归档、不调用覆盖 home 的任务深链。
+ * [OUTPUT]: 真实点击新建页签并核验同窗欢迎页与编辑器，记录按下后页面未就绪的证据；主窗有草稿时使用原生“在独立窗口中打开”并绑定新窗口，不覆盖旧草稿。
  * [POS]: WorkBuddy 原生新任务准备边界；项目选择和正文投递由 WorkspaceComposer/AppDispatch 后续完成，原有独立窗不参与候选写入。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -166,7 +166,8 @@ enum AgentWorkBuddyNewTask {
                             fail("未找到唯一新建任务入口，未输入正文。", completion); return
                         }
                         // 旧会话草稿交给应用按会话保存；这里只点击一次新建，不读写旧框正文。
-                        AgentTaskComposer.press(button.element, pid: pid, pointer: pointer, authorized: bound) { pressed in
+                        // WorkBuddy 页签的 AXPress 返回成功也可能没有切换；一次真实点击后只观察。
+                        AgentTaskComposer.click(button.element, pid: pid, pointer: pointer, authorized: bound) { pressed in
                             AgentTaskComposer.queue.async {
                                 guard pressed else { fail("新建任务入口未能点击，旧会话草稿已保留。", completion); return }
                                 waitForHome(window, pid: pid, pointer: pointer, authorized: authorized, completion: completion)
@@ -182,19 +183,26 @@ enum AgentWorkBuddyNewTask {
                                     authorized: @escaping () -> Bool, completion: @escaping (Reply) -> Void) {
         let bound = windowAuthorization(window, pid: pid, authorized: authorized)
         let deadline = ProcessInfo.processInfo.systemUptime + homeWaitSeconds
+        var evidence = "尚未读到新任务页"
         while ProcessInfo.processInfo.systemUptime < deadline {
             guard bound() else { fail("新建后原窗口或控制权已变化，未输入正文。", completion); return }
             let observed = readWindow(window, pid: pid)
-            guard observed.complete else { Thread.sleep(forTimeInterval: 0.1); continue }
+            guard observed.complete else {
+                evidence = "nodes=\(observed.nodes.count); incomplete=\(observed.cause)"
+                Thread.sleep(forTimeInterval: 0.1); continue
+            }
             let snapshot = observed.nodes
             switch homeState(snapshot) {
             case .empty: verify(window, pid: pid, pointer: pointer, authorized: authorized, completion: completion); return
             case .draft: openIndependent(window, snapshot: snapshot, pid: pid, pointer: pointer, authorized: authorized, completion: completion); return
-            case .unreadable: fail("新任务页内容不可读，已有草稿已保留。", completion); return
             case .ambiguous: fail("新任务页输入框不唯一，未输入正文。", completion); return
-            case .absent: Thread.sleep(forTimeInterval: 0.1)
+            case .absent, .unreadable:
+                let selected = AgentTaskComposer.newTaskButtons(profile: .workbuddy, snapshot: snapshot).contains(where: \.selected)
+                evidence = "newTabSelected=\(selected); \(homeStateEvidence(snapshot))"
+                Thread.sleep(forTimeInterval: 0.1)
             }
         }
+        ExecutionLog.shared.append(kind: "workspace", label: "WorkBuddy 新任务页核验", outcome: .blocked, detail: evidence)
         fail("点击新建后未能核实新任务页，旧会话草稿已保留。", completion)
     }
 
@@ -288,7 +296,7 @@ enum AgentWorkBuddyNewTask {
     private static func verify(_ window: AXUIElement, pid: pid_t, pointer: PointerExecutor?,
                                authorized: @escaping () -> Bool, completion: @escaping (Reply) -> Void) {
         let bound = windowAuthorization(window, pid: pid, authorized: authorized)
-        AgentTaskComposer.verify(profile: .workbuddy, pid: pid, text: "", beforeLabels: [], pointer: pointer, authorized: bound) { result in
+        AgentTaskComposer.verify(profile: .workbuddy, pid: pid, window: window, beforeLabels: [], pointer: pointer, authorized: bound) { result in
             completion(result.map { original in
                 var prepared = original
                 prepared.validateTarget = bound

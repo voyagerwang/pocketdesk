@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 依赖 Carbon TIS 的只读输入源查询（含已安装未启用项）与 /Library、~/Library 下的豆包输入法安装锚点；切换动作仅在显式请求时调用 TISSelectInputSource。
- * [OUTPUT]: 语音输入四态（未安装 / 未启用 / 未选中 / 就绪）、稳定 stage 标识与 /api/status 的 voiceInput 字段；不读正文、除显式切换外不改系统输入源。
+ * [OUTPUT]: 当前输入源的快速只读判定、语音输入四态（未安装 / 未启用 / 未选中 / 就绪）、稳定 stage 标识与 /api/status 的 voiceInput 字段；不读正文、除显式切换外不改系统输入源。
  * [POS]: Sources 的语音前置条件检查；语音键（耳机与小精灵）依赖豆包输入法的系统 ASR 快捷键，这里只回答"现在按语音键有没有用"。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -65,14 +65,19 @@ enum VoiceInputGuide {
         return DispatchQueue.main.sync(execute: work)
     }
 
+    static var doubaoSelected: Bool {
+        onMain {
+            guard let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return false }
+            return matches(current)
+        }
+    }
+
     private static func read() -> VoiceInputSnapshot {
         let sources = inputSources(includeAllInstalled: true)
         let doubao = sources.filter(matches)
         let installed = !doubao.isEmpty || installAnchors.contains { FileManager.default.fileExists(atPath: $0) }
         let enabled = doubao.contains { boolValue($0, kTISPropertyInputSourceIsEnabled) == true }
-        let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
-        let selected = current.map { matches($0) } ?? false
-        return VoiceInputSnapshot(installed: installed, enabled: enabled, selected: selected)
+        return VoiceInputSnapshot(installed: installed, enabled: enabled, selected: doubaoSelected)
     }
 
     private static func inputSources(includeAllInstalled: Bool) -> [TISInputSource] {
