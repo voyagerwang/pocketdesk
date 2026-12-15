@@ -17,7 +17,8 @@ ANCHORS = [
         '#define i2c_write(data_p, len)      ESP_RETURN_ON_ERROR(esp_lcd_panel_io_tx_param(tp->io, -1, data_p, len), TAG, "Tx failed");',
         '#define i2c_write(data_p, len)      ESP_RETURN_ON_ERROR(i2c_master_transmit(watcherTouchDevice, (data_p), (len), 100), TAG, "Tx failed");',
     ),
-    # 读之前用一个 0x00 前导字节承担旧驱动的“写地址后读回”，地址仍由驱动自动发送。
+    # 读必须是纯读：命令已由上一个写事务发出，读时只发设备地址(R) 直接读回。
+    # 额外写任何数据字节都会被芯片当成新命令，状态机随即错乱。
     (
         '#define i2c_read(data_p, len)       ESP_RETURN_ON_ERROR(esp_lcd_panel_io_rx_param(tp->io, 0, data_p, len), TAG, "Rx failed");',
         '''static esp_err_t watcher_touch_read(void *buf, size_t len)
@@ -25,10 +26,9 @@ ANCHORS = [
     if (watcherTouchDevice == NULL) return ESP_ERR_INVALID_STATE;
     /* 芯片报告没有剩余数据时长度为 0，这不是错误，直接视为读完。 */
     if (len == 0) return ESP_OK;
-    /* 旧驱动读之前会先写一次设备地址再 repeated start 读回。新驱动不支持 0 长度写，
-       这里用一个 0x00 前导字节承担同样的前置；地址仍由驱动自动发送，不要放进缓冲区。 */
-    uint8_t lead = 0x00;
-    return i2c_master_transmit_receive(watcherTouchDevice, &lead, 1, (uint8_t*)buf, len, 100);
+    /* 命令已由上一个写事务发出，这里必须是纯读：只发设备地址(R) 后直接读回。
+       额外写任何数据字节都会被芯片当成新命令，状态机随即错乱。 */
+    return i2c_master_receive(watcherTouchDevice, (uint8_t*)buf, len, 100);
 }
 
 #define i2c_read(data_p, len)       ESP_RETURN_ON_ERROR(watcher_touch_read((data_p), (len)), TAG, "Rx failed");''',

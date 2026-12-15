@@ -9,6 +9,8 @@
 #include "esp_lcd_panel_io.h"
 #include "esp_lcd_touch_spd2010.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <cstdlib>
@@ -34,8 +36,8 @@ static bool setupTouch() {
     devConfig.dev_addr_length = I2C_ADDR_BIT_LEN_7;
     devConfig.device_address = ESP_LCD_TOUCH_IO_I2C_SPD2010_ADDRESS;
     devConfig.scl_speed_hz = 100000;
-    // 触控 IC 在 BIOS 模式下会接收启动命令但回 NACK，关闭检查才能把它推进 CPU 模式。
-    devConfig.flags.disable_ack_check = true;
+    // 保持 ACK 检查：关掉后芯片无响应也会「读成功」，读到的是总线上的垃圾数据，
+    // 反而掩盖真实故障。
     if (i2c_master_bus_add_device(bus, &devConfig, &watcherTouchDevice) != ESP_OK) return false;
 
     esp_lcd_panel_io_i2c_config_t ioConfig = ESP_LCD_TOUCH_IO_I2C_SPD2010_CONFIG();
@@ -59,6 +61,10 @@ void watcherTouchStart() {
             return;
         }
         ESP_LOGI("pd_touch", "ready");
+        /* 裸读状态寄存器：区分「芯片没报触摸」和「组件解析有问题」。
+           0x20 0x00 是读状态长度命令，芯片回 4 字节：低字节含 pt_exist/gesture，
+           高字节含 tic_in_bios/tic_in_cpu/cpu_run，后两字节是待读数据长度。 */
+        uint32_t lastDump = 0;
         bool down = false;
         int x0 = 0, y0 = 0, dx = 0, dy = 0;
         uint32_t failures = 0;
@@ -70,6 +76,19 @@ void watcherTouchStart() {
                 down = false;
                 if (++failures % 200 == 1) ESP_LOGW("pd_touch", "read failed x%u", (unsigned)failures);
                 continue;
+            }
+            uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+            if (now - lastDump >= 2000) {
+                lastDump = now;
+                uint8_t cmd[2] = {0x20, 0x00};
+                uint8_t st[4] = {0};
+                esp_err_t w = i2c_master_transmit(watcherTouchDevice, cmd, 2, 100);
+                esp_rom_delay_us(200);
+                esp_err_t r = i2c_master_receive(watcherTouchDevice, st, 4, 100);
+                ESP_LOGI("pd_touch", "status w=%d r=%d raw=%02x %02x %02x %02x pt=%d bios=%d cpu=%d run=%d len=%d",
+                         (int)w, (int)r, st[0], st[1], st[2], st[3],
+                         st[0] & 0x01, (st[1] & 0x40) >> 6, (st[1] & 0x20) >> 5, (st[1] & 0x08) >> 3,
+                         (int)(st[3] << 8 | st[2]));
             }
             if (esp_lcd_touch_get_coordinates(touch, &x, &y, nullptr, &count, 1) && count) {
                 if (!down) { down = true; x0 = x; y0 = y; ESP_LOGI("pd_touch", "down %u,%u", x, y); }
