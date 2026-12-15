@@ -3,6 +3,8 @@
 
 成员清单
 
+watcher-usage.md: SenseCAP Watcher 外接硬件的使用说明；四个页面的进入方式、切换应用/听写/小E三个场景的操作步骤、按键与触屏在各页的行为、超时与设备回执含义，以及失败与回退边界。协议与构建边界见 scripts/watcher/CLAUDE.md。
+
 xiaoai-oh2-integration.md: OH2独立语音入口、UU远程8786默认/本机8787显式选择、账号隔离、SQLite至多一次发送、部署/停用与分层验收证据；不扩展通用米家权限。
 
 connection-recovery-20261018.md: 手机浏览器连接复发的现场证据、跨 SSID 地址变化与网页首次失败恢复缺口；记录有界单事务重连、草稿边界、Web 资源部署及真机验收范围。
