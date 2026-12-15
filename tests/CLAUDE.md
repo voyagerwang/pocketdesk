@@ -278,6 +278,6 @@ model-stream.test.swift: 替身 URLProtocol 驱动真实 ModelClient：SSE 半�
 自动测试（2026-11-02）：.github/workflows/tests.yml 每次推送运行；scripts/run-script-tests.sh 在 Linux 跑全部 Node 回归与不依赖浏览器/SDK 的 Python 回归，scripts/run-swift-tests.sh 在 macOS 先整包编译，再把 Sources 编成可测试静态库供不自带替身的测试 @testable 链接，自带替身的测试由 scripts/swift-test-deps.py 现算依赖闭包单独编译；需要图形会话/辅助功能/冻结协议包的测试列为非阻塞。Playwright 浏览器回归与需要 miservice SDK 的小爱测试暂不在 CI。
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 
-watcher-link.swift: 与 Sources/WatcherLink.swift 单独编译，校验错误密钥、篡改、重放及反向多字节状态截断。
+watcher-link.test.swift: 与 Sources/WatcherLink.swift 单独编译，校验错误密钥、篡改、重放及反向多字节状态截断。
 
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md

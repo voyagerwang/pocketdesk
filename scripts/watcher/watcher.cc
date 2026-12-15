@@ -1,5 +1,5 @@
 /**
- * [INPUT]: 小智待机状态、滚轮/触屏、独占音频任务和本机构建时注入的配对参数。
+ * [INPUT]: 小智待机状态、滚轮/触屏、独占音频任务、本机 STA 网络就绪状态和本机构建时注入的配对参数。
  * [OUTPUT]: 向 WatcherLink 双向认证并传送事件和 PCM，回显加密状态。
  * [POS]: 仅随 Watcher 编译，队列隔离网络与收音，脱机恢复小智。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -10,6 +10,7 @@
 #include "watcher_private.h"
 #include "esp_random.h"
 #include "esp_log.h"
+#include "esp_netif.h"
 #include "freertos/queue.h"
 #include "esp_timer.h"
 #include "mbedtls/gcm.h"
@@ -180,11 +181,24 @@ void watcherSamples(const int16_t* samples, size_t count) {
     if (!xQueueSend(outgoing, &frame, 0)) failed = true;
 }
 
+// 板级初始化早于网络栈就绪，此时调用 socket() 会触发 lwIP tcpip_mbox 断言并重启整机。
+// 只读 esp_netif 的 STA 记录判断，不经过 tcpip_mbox，未初始化时也安全。
+bool watcherNetworkReady() {
+    esp_netif_t* netif = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (!netif) return false;
+    esp_netif_ip_info_t ip{};
+    return esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0;
+}
+
 void watcherStart() {
     outgoing = xQueueCreate(24, sizeof(Frame));
     if (!outgoing) return;
     xTaskCreate([](void*) {
         for (;;) {
+            if (!watcherNetworkReady()) {
+                vTaskDelay(pdMS_TO_TICKS(1000));
+                continue;
+            }
             int fd = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
             if (fd >= 0) Channel(fd).run();
             vTaskDelay(pdMS_TO_TICKS(4000));
