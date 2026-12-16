@@ -1,7 +1,7 @@
 /**
- * [INPUT]: WatcherLink 的已认证控制帧与 16 kHz PCM，依赖 AppKit、Speech 和辅助功能焦点。
+ * [INPUT]: WatcherLink 的已认证控制帧与 16 kHz PCM，依赖 InputFocus、InputExecutor 和 DesktopVoice 的本机识别互斥。
  * [OUTPUT]: 应用预览与确认、原焦点听写或 DesktopVoice 小 E 任务，返回设备状态。
- * [POS]: 主线程独占一轮交互，断线、锁屏和取消均丢弃未确认内容。
+ * [POS]: 按下后只在内存缓冲，确认结束才送 Speech，主线程独占一轮交互，断线、锁屏和取消均丢弃未确认内容。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
 import AppKit
@@ -34,7 +34,7 @@ final class WatcherDesktop {
 
     func handle(_ frame: Data) -> Bool {
         guard frame.count == 321 else { return false }
-        WatcherLog.write("收到事件码 \(frame.first ?? 255)")
+        if frame.first != 7 { WatcherLog.write("收到事件码 \(frame.first ?? 255)") }
         switch frame.first {
         case 1, 2:
             guard turn == nil else { break }
@@ -42,7 +42,7 @@ final class WatcherDesktop {
         case 3: status(carousel.confirm())
         case 4: cancel(); status("已取消")
         case 5, 6:
-            guard turn == nil else { break }
+            guard turn == nil else { status("上一轮识别中"); break }
             carousel.hide()
             let capture = WatcherTurn(assistant: frame.first == 6)
             turn = capture
@@ -51,10 +51,10 @@ final class WatcherDesktop {
                 self.cancel()
                 self.status(message)
             }
-            if capture.begin() { status(capture.assistant ? "小 E · 收音中" : "听写中") }
-            else { cancel(); status("请检查本机识别权限或输入框") }
+            if let message = capture.begin() { capture.finish(message) }
+            else { status(capture.assistant ? "小 E · 收音中" : "听写中") }
         case 7: turn?.append(frame.dropFirst())
-        case 8: turn?.end()
+        case 8: if let turn { status("识别中"); turn.end() }
         default: return false
         }
         return true
@@ -75,74 +75,115 @@ private final class WatcherTurn {
     private var task: SFSpeechRecognitionTask?
     private var target: AXUIElement?
     private var ending = false
-    private let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: false)!
+    private var audio = Data()
+    private var acquired = false
+    private var pid: pid_t = 0
 
     init(assistant: Bool) { self.assistant = assistant }
 
     private func focus() -> AXUIElement? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(AXUIElementCreateSystemWide(), kAXFocusedUIElementAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        let element = value as! AXUIElement
-        var role: CFTypeRef?
-        AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &role)
-        guard role as? String != kAXSecureTextFieldSubrole else { return nil }
-        return element
+        guard pid > 0, InputFocus.focusedApplicationPID() == pid,
+              let field = InputFocus.focusedElement(pid: pid) else { return nil }
+        var subrole: CFTypeRef?
+        AXUIElementCopyAttributeValue(field, kAXSubroleAttribute as CFString, &subrole)
+        guard subrole as? String != kAXSecureTextFieldSubrole else { return nil }
+        return field
     }
 
-    func begin() -> Bool {
+    func begin() -> String? {
         if !assistant {
-            guard let field = focus() else { return false }
+            guard AXIsProcessTrusted() else { return "请授权辅助功能" }
+            pid = InputFocus.focusedApplicationPID() ?? 0
+            guard let field = focus() else { return "先点电脑输入框" }
             target = field
         }
-        if SFSpeechRecognizer.authorizationStatus() == .notDetermined {
+        switch SFSpeechRecognizer.authorizationStatus() {
+        case .authorized: break
+        case .notDetermined:
             SFSpeechRecognizer.requestAuthorization { _ in }
-            return false
+            return "请在电脑授权语音"
+        default: return "语音权限未开启"
         }
-        guard SFSpeechRecognizer.authorizationStatus() == .authorized,
-              let recognizer, recognizer.isAvailable, recognizer.supportsOnDeviceRecognition else { return false }
-        request.requiresOnDeviceRecognition = true
-        request.shouldReportPartialResults = false
-        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            DispatchQueue.main.async {
-                guard let self, self.task != nil else { return }
-                if let error {
-                    // 识别失败的原因必须能看出来，否则设备只显示四个字无法定位。
-                    let reason = (error as NSError).localizedDescription
-                    WatcherLog.write("识别失败: \(reason)")
-                    self.finish("识别失败")
-                    return
-                }
-                guard let result, result.isFinal else { return }
-                let text = result.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard self.ending, !LockScreenInput.locked, !text.isEmpty else { self.finish("已取消"); return }
-                if self.assistant {
-                    do { try DesktopVoice.shared.submitWatcher(text); self.finish("小 E 已接收") }
-                    catch { self.finish("小 E 未接收") }
-                } else if let target = self.target, let current = self.focus(), CFEqual(target, current),
-                          AXUIElementSetAttributeValue(target, kAXSelectedTextAttribute as CFString, text as CFString) == .success {
-                    self.finish("已输入")
-                } else { self.finish("焦点改变或不支持写入") }
-            }
+        guard let recognizer, recognizer.supportsOnDeviceRecognition else { return "缺少中文语音包" }
+        guard recognizer.isAvailable else { return "识别服务不可用" }
+        acquired = DesktopVoice.shared.acquireWatcher()
+        guard acquired else { return "电脑正在收音" }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 56) { [weak self] in
+            guard let self, !self.ending else { return }
+            self.finish("收音超时")
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 55) { [weak self] in self?.finish("收音超时") }
-        return true
+        return nil
     }
 
     func append(_ data: Data) {
-        guard !ending, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 160),
-              let dst = buffer.int16ChannelData?[0] else { return }
-        buffer.frameLength = 160
-        data.copyBytes(to: UnsafeMutableRawBufferPointer(start: dst, count: 320))
-        request.append(buffer)
+        guard !ending, data.count == 320 else { return }
+        guard audio.count < 52 * 32000 else { finish("收音超时"); return }
+        audio.append(data)
     }
 
     func end() {
-        guard !ending else { return }
+        guard !ending, let recognizer else { return }
         ending = true
+        let frames = audio.count / 2
+        guard frames >= 3200 else { finish("收音太短"); return }
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+              let out = buffer.floatChannelData?[0] else { finish("音频格式异常"); return }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        var peak: Float = 0
+        audio.withUnsafeBytes { raw in
+            for i in 0..<frames {
+                out[i] = Float(raw.loadUnaligned(fromByteOffset: i * 2, as: Int16.self)) / 32768
+                peak = max(peak, abs(out[i]))
+            }
+        }
+        audio.removeAll()
+        WatcherLog.write("收音毫秒 \(frames / 16) 峰值 \(Int(peak * 32768))")
+        guard peak > 0.0005 else { finish("没有麦克风信号"); return }
+        let gain = min(8, 0.85 / peak)
+        for i in 0..<frames { out[i] *= gain }
+        request.requiresOnDeviceRecognition = true
+        request.shouldReportPartialResults = true
+        request.taskHint = .dictation
+        task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            let text = result?.bestTranscription.formattedString.trimmingCharacters(in: .whitespacesAndNewlines)
+            let final = result?.isFinal == true
+            DispatchQueue.main.async {
+                guard let self, self.task != nil else { return }
+                if final, let text, !text.isEmpty { self.deliver(text); return }
+                if let error {
+                    let problem = error as NSError
+                    WatcherLog.write("语音错误 \(problem.domain) \(problem.code)")
+                    self.finish(problem.code == 1110 ? "没听清，请重试" : "识别失败，请重试")
+                } else if final { self.finish("没听清，请重试") }
+            }
+        }
+        request.append(buffer)
         request.endAudio()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6) { [weak self] in self?.finish("识别超时") }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in self?.finish("识别超时") }
     }
 
-    func cancel() { task?.cancel(); task = nil }
+    private func deliver(_ text: String) {
+        guard LockScreenInput.state == "unlocked" else { finish("请先解锁"); return }
+        if assistant {
+            do { try DesktopVoice.shared.submitWatcher(text); finish("小 E 已接收") }
+            catch { finish("小 E 忙，请稍后") }
+            return
+        }
+        guard let target, let current = focus(), CFEqual(target, current) else { finish("输入框已改变"); return }
+        let attr = kAXSelectedTextAttribute as CFString
+        var writable: DarwinBoolean = false
+        if AXUIElementIsAttributeSettable(target, attr, &writable) == .success, writable.boolValue {
+            finish(AXUIElementSetAttributeValue(target, attr, text as CFString) == .success ? "已输入" : "输入框不可写")
+        } else if InputFocus.probeFocus(pid: pid).verdict == .editable,
+                  let again = focus(), CFEqual(target, again), InputExecutor.postUnicode(text) {
+            finish("已发送文字")
+        } else { finish("先点电脑输入框") }
+    }
+
+    func cancel() {
+        task?.cancel()
+        task = nil
+        if acquired { DesktopVoice.shared.releaseWatcher(); acquired = false }
+    }
 }

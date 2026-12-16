@@ -251,7 +251,7 @@ UnlockWebAuthn.swift: Base64URL/CBOR 与 P256 旧协议验证底座；复用编�
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 
 WatcherLink.swift: 独立二进制密钥启用 TCP 41765，双端随机数派生会话，双向 AES-GCM 按序验帧，独占连接断开即撤销交互。
-WatcherDesktop.swift: 消费认证控制与 16 kHz 音频，中文本机识别只在确认结束后写回同一辅助功能焦点或交给 DesktopVoice.submitWatcher。
+WatcherDesktop.swift: 独占 DesktopVoice 的本机识别时段，结束帧到达后对内存 PCM 做增益调整和识别，同一焦点优先 AX 写入，确认可编辑时可用 InputExecutor.postUnicode，助手交给 submitWatcher。
 WatcherCarousel.swift: 不抢焦点的应用滚轮预览，冻结本轮应用顺序、支持减少动态效果，确认才请求激活，超时隐藏。
 
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md

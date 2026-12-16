@@ -1,6 +1,6 @@
 /**
  * [INPUT]: Watcher 的独立 I2C1、SPD2010 触点和已初始化的共用液晶复位线。
- * [OUTPUT]: 单次抬手生成一次横向翻页或下滑返回，串口仅报告驱动与手势。
+ * [OUTPUT]: 抬手区分横向翻页、下滑返回和中心轻触确认，串口仅报告驱动与手势。
  * [POS]: 触控失败不阻塞原有旋钮和小智启动，不复位液晶屏。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -16,6 +16,7 @@
 #include <cstdlib>
 
 extern void watcherPage(int);
+extern bool watcherPress(bool);
 // 组件按旧驱动语义读取所需的设备句柄，由这里注入。
 extern "C" i2c_master_dev_handle_t watcherTouchDevice;
 static esp_lcd_touch_handle_t touch;
@@ -61,10 +62,6 @@ void watcherTouchStart() {
             return;
         }
         ESP_LOGI("pd_touch", "ready");
-        /* 裸读状态寄存器：区分「芯片没报触摸」和「组件解析有问题」。
-           0x20 0x00 是读状态长度命令，芯片回 4 字节：低字节含 pt_exist/gesture，
-           高字节含 tic_in_bios/tic_in_cpu/cpu_run，后两字节是待读数据长度。 */
-        uint32_t lastDump = 0;
         bool down = false;
         int x0 = 0, y0 = 0, dx = 0, dy = 0;
         uint32_t failures = 0;
@@ -77,20 +74,9 @@ void watcherTouchStart() {
                 if (++failures % 200 == 1) ESP_LOGW("pd_touch", "read failed x%u", (unsigned)failures);
                 continue;
             }
-            uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-            if (now - lastDump >= 2000) {
-                lastDump = now;
-                uint8_t cmd[2] = {0x20, 0x00};
-                uint8_t st[4] = {0};
-                esp_err_t w = i2c_master_transmit(watcherTouchDevice, cmd, 2, 100);
-                esp_rom_delay_us(200);
-                esp_err_t r = i2c_master_receive(watcherTouchDevice, st, 4, 100);
-                ESP_LOGI("pd_touch", "status w=%d r=%d raw=%02x %02x %02x %02x pt=%d bios=%d cpu=%d run=%d len=%d",
-                         (int)w, (int)r, st[0], st[1], st[2], st[3],
-                         st[0] & 0x01, (st[1] & 0x40) >> 6, (st[1] & 0x20) >> 5, (st[1] & 0x08) >> 3,
-                         (int)(st[3] << 8 | st[2]));
-            }
-            if (esp_lcd_touch_get_coordinates(touch, &x, &y, nullptr, &count, 1) && count) {
+            esp_lcd_touch_point_data_t point{};
+            if (esp_lcd_touch_get_data(touch, &point, &count, 1) == ESP_OK && count) {
+                x = point.x; y = point.y;
                 if (!down) { down = true; x0 = x; y0 = y; ESP_LOGI("pd_touch", "down %u,%u", x, y); }
                 dx = x - x0;
                 dy = y - y0;
@@ -99,7 +85,9 @@ void watcherTouchStart() {
                 ESP_LOGI("pd_touch", "up dx=%d dy=%d", dx, dy);
                 if (abs(dx) > 65 && abs(dx) > abs(dy)) watcherPage(dx < 0 ? 1 : -1);
                 else if (dy > 65) watcherPage(0);
-                else continue;
+                else if (abs(dx) < 18 && abs(dy) < 18 && abs(x0-206) < 100 && abs(y0-206) < 100) {
+                    watcherPress(false);
+                } else continue;
                 ESP_LOGI("pd_touch", "swipe");
             }
         }

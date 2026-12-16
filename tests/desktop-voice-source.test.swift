@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 真实DesktopVoice协调器、真实EasyInput退避策略与任务/锁屏替身；不打开蓝牙、不打开麦克风。
- * [OUTPUT]: 验证试音与真实来源快照、无线接管与失联回退、断线退避序列、键盘中断超过宽限才换电脑麦克风、键盘回来自动切回、说话中不换源、播报回采余量按源放宽、豆包快捷键让出与收音结束恢复。
+ * [OUTPUT]: 验证 Watcher 识别互斥、锁屏拒绝和交接释放，验证试音与真实来源快照、无线接管与失联回退、断线退避序列、键盘中断超过宽限才换电脑麦克风、键盘回来自动切回、说话中不换源、播报回采余量按源放宽、豆包快捷键让出与收音结束恢复。
  * [POS]: 键盘→电脑麦克风兜底的回归；不启动识别、不派真实任务。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -54,6 +54,19 @@ enum MijiaQuickControl { static func resolve(_ text:String)->Bool? { ["关灯","
         let pending = AgentTask(id: "1", requestId: "1", status: .submitted)
         precondition(DesktopVoice.progress(pending).contains("还没确认"))
         precondition(DesktopVoiceTurn.asksProgress("发出去了吗？") && !DesktopVoiceTurn.asksProgress("再发一次"))
+        let watcher = DesktopVoice()
+        watcher.externalDictationRecording = { true }
+        precondition(!watcher.acquireWatcher(), "不打断其他听写")
+        watcher.externalDictationRecording = { false }
+        LockScreenInput.locked = true
+        precondition(!watcher.acquireWatcher(), "锁屏不接管")
+        LockScreenInput.locked = false
+        precondition(watcher.acquireWatcher(), "允许新轮次")
+        precondition(!watcher.acquireWatcher(), "禁止并发识别")
+        watcher.releaseWatcher()
+        precondition(watcher.acquireWatcher(), "结束后再次可用")
+        watcher.releaseWatcher()
+
         let board = DesktopVoice()
         board.testLink(true, at: 0)
         board.testBoard([0.2], at: 1)

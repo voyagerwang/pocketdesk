@@ -15,7 +15,7 @@ PocketDesk-统一小精灵技术方案-2026-09-18/ - 小精灵统一方案与现
 </directory>
 
 <architecture>
-SenseCAP Watcher 可选接入：scripts/watcher 在小智独立副本接入滚轮、SPD2010 触屏和音频任务。Mac 仅在 VoiceDeck/watcher.key 存在时启用 WatcherLink，认证后由 WatcherDesktop 分派至应用预览、本机中文听写或小 E。协议与构建边界见 scripts/watcher/CLAUDE.md。
+SenseCAP Watcher 可选接入：scripts/watcher 在小智独立副本接入深色圆屏、滚轮、SPD2010 触屏和按键收音任务。Mac 仅在 VoiceDeck/watcher.key 存在时启用 WatcherLink，认证后由 WatcherDesktop 分派至应用预览、本机中文听写或小 E。协议与构建边界见 scripts/watcher/CLAUDE.md。
 Mac 控制台分为连接与传输、应用与快捷键、小 E 与米家、系统设置。Apple Silicon 安装包内置 libmtp 1.1.23 与 libusb 1.0.30，Dock、设备菜单、本机网页和小 E 共用 PhoneImport。手动相册先显示可选预览，再按手机文件修改日期倒序分页、按日分组。已识别目录显示中文名称，跨页勾选后按对象编号直接导入。仅手动勾选允许在确认、SHA-256 校验与对象复核后删除手机原件。语音、全量新增与自动备份始终保留原件。
 CardGree 无线收音：板端按 V 发起，Mac 语音监听期间用配对密钥应答 UDP 41764，16 kHz 加密音频经 CardGreeAudio 进入 DesktopVoice；本机识别负责唤醒，本机转写先显示只读字幕，豆包首字出现后接管显示，正文经 BoardAudioBridge 写入 BlackHole 交给豆包，结束后恢复原默认输入。浮窗与控制台区分当次唤醒和当前输入，试音在本机回答。
 CardGree：本机小 E 明确空调指令经 AgentRunner 优先通过配对局域网（VoiceDeck/cardgree.key）或备用串口交给外部 Cardputer-Adv 固件，绑定保存在 VoiceDeck/cardgree.serial，未绑定不接管。

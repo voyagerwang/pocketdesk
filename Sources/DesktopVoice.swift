@@ -1,5 +1,5 @@
 /**
- * [INPUT]: WatcherDesktop 显式提交的本机转写、CardGreeAudio 加密无线音频、BoardAudioBridge 板端到豆包的虚拟输入、EasyInputAudio绑定PCM与SystemMicrophoneAudio兜底PCM、本地Speech识别、DesktopVoiceTurn纯规则、唤醒应答发声、豆包接管正文及外部收音状态的注入入口与既有任务入口。
+ * [INPUT]: WatcherDesktop 独占本机识别期间暂停唤醒识别，结束后恢复，接收显式提交的本机转写、CardGreeAudio 加密无线音频、BoardAudioBridge 板端到豆包的虚拟输入、EasyInputAudio绑定PCM与SystemMicrophoneAudio兜底PCM、本地Speech识别、DesktopVoiceTurn纯规则、唤醒应答发声、豆包接管正文及外部收音状态的注入入口与既有任务入口。
  * [OUTPUT]: 豆包首次出字前本机转写只投影字幕，记录轮内首字延时而不记录正文；显式唤醒快照与当前输入分离，试音就地回答；进度短问只读最近任务，提交未核实单独播报；板端始终只用一条本机识别流，待机时新来源仅在更响或当前来源静默 1.2 秒后接管并重开识别器，唤醒后锁定当前来源，其他来源不得刷新声学时钟或进入 BlackHole 桥；正文经 BlackHole 交给豆包并在结束时恢复默认输入，豆包启动时补写锁定来源最近 1 秒预滚以保住停顿前已说出的命令，桥内待播放时长计入收尾时钟以免豆包在声音播出前松手，收尾期间板端静默不算失联，收尾后再丢弃未完成片段并恢复原输入；诊断只读暴露交接挂起、剩余等待、豆包可用性、失败原因与预滚样本数，不记录正文；无声纹采集或身份校验；一句话唤醒优先保留同段正文；解锁时可按配置开启连续对话窗口；唤醒回应与同段转写去重；锁屏也能跑完整任务、需桌面的工具等待手机确认，仅播操作提示；只喊名字时把正文交给豆包（本地识别并行听同一段、失败/无字/超时回落本地那份），一口气说完仍走本地；豆包按住说话时“说完了”只看两个证据——麦克风还有声、或接收框还在出字，喊名字会掐掉剩余播报静音额度只剩回采尾巴，不让人半句话被两秒松手截断；锁屏没有豆包也没有屏幕：识别改用系统云端（失败一次退回本机）、应答只给短提示音不吞后续正文；重喊时撤销旧听写、保留旧半句并交接面板，播报期间仍可唤醒打断；纯本机模式下键盘优先、断开自动换电脑麦克风、键盘回来自动切回；长停顿自愈、后台任务分别收尾；收尾有结论念结论、追问把问题与两三个短候选念出来并开 8 秒免唤醒回答窗口（回答接回原任务，锁屏不开）、失败念第一句人话原因，闲聊/打招呼就地回应。
  * [POS]: 自动语音生命周期协调器；外部豆包听写优先占用系统输入，结束后恢复监听；不注入按键、不解锁电脑、不保存原始音频、不上传待唤醒转写。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
@@ -369,7 +369,7 @@ final class DesktopVoice: NSObject {
         body = ""; prefix = ""; partial = ""; status = message; present(message, "")
     }
     private func beginRecognition() {
-        guard running, let recognizer else { return }
+        guard running, !watcherActive, let recognizer else { return }
         stopRecognition(); idleAt = now; lastBegin = now; segmentSpoke = false; partial = ""; segmentWakeCount = 0
         let input = SFSpeechAudioBufferRecognitionRequest()
         // 锁屏时豆包输入法接管不了（输入法只能往前台焦点里打字），只能靠本机识别；本机小模型对长句
@@ -531,6 +531,7 @@ final class DesktopVoice: NSObject {
         consume(samples)
     }
     private func consume(_ samples: [Float]) {
+        guard !watcherActive else { return }
         if !receivedAudio, samples.contains(where: { abs($0) > 0.0001 }) {
             receivedAudio = true; status = waiting
         }
@@ -1238,6 +1239,21 @@ final class DesktopVoice: NSObject {
         presentTask(task)
         if settings.enabled && !running { start(requestPermission: false) }
     }
+    private var watcherActive = false
+
+    func acquireWatcher() -> Bool {
+        guard !watcherActive, !capturing, !finishing, !dictationActive,
+              !externalDictationRecording(), !LockScreenInput.locked else { return false }
+        watcherActive = true
+        stopRecognition()
+        return true
+    }
+
+    func releaseWatcher() {
+        watcherActive = false
+        lastBegin = 0
+    }
+
     func submitWatcher(_ text: String) throws {
         guard !LockScreenInput.locked, canWake(), !capturing, taskID == nil, draft.isEmpty,
               !externalDictationRecording(), !text.isEmpty else { throw CocoaError(.userCancelled) }

@@ -1,6 +1,6 @@
 /**
  * [INPUT]: 小智待机状态、滚轮/触屏、独占音频任务、本机 STA 网络就绪状态和本机构建时注入的配对参数。
- * [OUTPUT]: 向 WatcherLink 双向认证并传送事件和 PCM，回显加密状态。
+ * [OUTPUT]: 向 WatcherLink 双向认证并传送事件和 PCM，向 face.h 投影连接、选择、收音和识别结果。
  * [POS]: 仅随 Watcher 编译，队列隔离网络与收音，脱机恢复小智。
  * [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
  */
@@ -10,6 +10,7 @@
 #include "watcher_private.h"
 #include "esp_random.h"
 #include "esp_log.h"
+#include "esp_lvgl_port.h"
 #include "esp_netif.h"
 #include "freertos/queue.h"
 #include "esp_timer.h"
@@ -35,12 +36,10 @@ constexpr int kHomePage = 1;
 constexpr const char* kPageNames[] = {"小智", "电脑应用", "语音输入", "小 E"};
 uint32_t millisNow() { return esp_timer_get_time() / 1000; }
 bool idle() { return Application::GetInstance().GetDeviceState() == kDeviceStateIdle; }
-void notify(const std::string& text) {
-    Application::GetInstance().Schedule([text] {
-        // 状态和选中的应用名要能看清，默认 3 秒太短。
-        if (auto display = Board::GetInstance().GetDisplay()) display->ShowNotification(text, 6000);
-    });
 }
+#include "face.h"
+namespace {
+void notify(const std::string& text) { face::show(text); }
 void enqueue(uint8_t code) {
     Frame frame{code};
     if (!xQueueSend(outgoing, &frame, 0)) failed = true;
@@ -79,7 +78,15 @@ struct Channel {
         std::string text(reinterpret_cast<char*>(label));
         if (hello) return text == "PocketDesk";
         if (text != "PocketDesk" && text != "已取消") {
-            if (recording && text != "听写中" && text != "小 E · 收音中") recording = false;
+            if (text == "听写中" || text == "小 E · 收音中" || text == "识别中") return true;
+            if (recording) {
+                if (text.find("输入框") == std::string::npos && text.find("授权") == std::string::npos &&
+                    text.find("权限") == std::string::npos && text.find("语音包") == std::string::npos &&
+                    text.find("不可用") == std::string::npos && text.find("正在收音") == std::string::npos) return true;
+                recording = false;
+                page = kHomePage;
+            }
+            face::pending = false;
             notify(text);
         }
         return true;
@@ -111,10 +118,17 @@ struct Channel {
         yielded = false;
         page = kHomePage;
         deadline = millisNow() + 15000;
-        if (idle()) notify(kPageNames[kHomePage]);
+        face::show("");
         uint32_t ping = millisNow(), last = ping;
         while (!failed && millisNow() - last < 5000) {
+            if (face::pending && int32_t(millisNow() - deadline.load()) >= 0) {
+                face::pending = false;
+                enqueue(4);
+                notify("识别超时");
+            }
             if (page && !idle()) {
+                face::previewUntil = 0;
+                face::pending = false;
                 // 小智自己在说话或收音，先把滚轮和按键还给它，空闲后再回到电脑应用页。
                 recording = false;
                 yielded = true;
@@ -124,13 +138,14 @@ struct Channel {
                 yielded = false;
                 page = kHomePage;
                 deadline = millisNow() + 15000;
-                notify(kPageNames[kHomePage]);
+                face::show("");
             } else if (page >= 2 && (int32_t)(millisNow() - deadline.load()) >= 0) {
-                // 只有语音输入和小 E 会超时回首页，电脑应用页常驻。
-                recording = false;
+                if (recording.exchange(false)) {
+                    enqueue(4);
+                    notify("收音超时");
+                }
                 page = kHomePage;
                 deadline = millisNow() + 15000;
-                notify(kPageNames[kHomePage]);
             }
             Frame frame{};
             if (xQueueReceive(outgoing, &frame, pdMS_TO_TICKS(10)) && !writeFrame(frame)) break;
@@ -148,6 +163,9 @@ struct Channel {
         }
         ESP_LOGI("pd_link", "disconnected");
         online = false;
+        face::pending = false;
+        face::previewUntil = 0;
+        face::show("");
         recording = false;
         yielded = false;
         page = kHomePage;
@@ -157,7 +175,15 @@ struct Channel {
 
 // ---- 交互只在小智空闲时接管 ----
 void watcherPage(int direction) {
-    if (!online || !idle() || recording) {
+    if (!direction && (recording || face::pending)) {
+        recording = false;
+        face::pending = false;
+        page = kHomePage;
+        enqueue(4);
+        notify("已取消");
+        return;
+    }
+    if (!online || !idle() || recording || face::pending) {
         ESP_LOGI("pd_page", "refused online=%d idle=%d recording=%d", (int)online, (int)idle(), (int)recording);
         return;
     }
@@ -165,7 +191,8 @@ void watcherPage(int direction) {
     int next = direction == 0 ? 0 : (page + direction + 4) % 4;
     deadline = millisNow() + 15000;
     page = next;
-    notify(kPageNames[next]);
+    face::previewUntil = 0;
+    face::show("");
     ESP_LOGI("pd_page", "page=%d %s", next, kPageNames[next]);
 }
 // 三击只在电脑应用页和小智页之间来回切，不经过语音输入和小 E。
@@ -175,41 +202,54 @@ void watcherToggle() {
 }
 bool watcherRotate(bool clockwise) {
     if (!online || !idle() || !page) return false;
+    if (face::pending || recording) return true;
     if (page == kHomePage) {
         deadline = millisNow() + 15000;
+        face::previewUntil = millisNow() + 4700;
         enqueue(clockwise ? 1 : 2);
     } else if (!recording) watcherPage(clockwise ? 1 : -1);
     return true;
 }
+void watcherVolume(int value) { notify("音量 " + std::to_string(value)); }
+
 bool watcherPress(bool twice) {
     if (!online || !idle()) return false;
     if (recording.exchange(false)) {
+        deadline = millisNow() + 18000;
+        face::pending = true;
         enqueue(8);
         page = kHomePage;
-        deadline = millisNow() + 15000;
         return true;
     }
-    if (twice || page >= 2) {
-        deadline = millisNow() + 50000;
-        page = twice ? 2 : page.load();
-        enqueue(page == 3 ? 6 : 5);
-        recording = true;
-        return true;
-    }
-    if (page == kHomePage) {
+    if (face::pending) return true;
+    if (!twice && page == 0) return false;
+    if (!twice && page == kHomePage && face::preview()) {
+        face::previewUntil = 0;
         enqueue(3);
-        page = kHomePage;
-        deadline = millisNow() + 15000;
         return true;
     }
-    return false;
+    if (face::preview()) enqueue(4);
+    face::previewUntil = 0;
+    page = twice || page == 3 ? 3 : 2;
+    face::started = millisNow();
+    deadline = face::started.load() + 50000;
+    face::show("");
+    enqueue(page == 3 ? 6 : 5);
+    recording = true;
+    return true;
 }
 
 bool watcherRecording() { return online && recording && idle(); }
 void watcherSamples(const int16_t* samples, size_t count) {
     if (!watcherRecording() || count < 160) return;
     Frame frame{7};
-    for (int i = 0; i < 160; i++) memcpy(frame.audio + 2*i, samples + i*(count/160), 2);
+    int level = 0;
+    for (int i = 0; i < 160; i++) {
+        int16_t sample = samples[i * (count/160)];
+        memcpy(frame.audio + 2*i, &sample, 2);
+        level = std::max(level, abs(int(sample)));
+    }
+    if (level > face::peak) face::peak = level;
     if (!xQueueSend(outgoing, &frame, 0)) failed = true;
 }
 
@@ -223,6 +263,10 @@ bool watcherNetworkReady() {
 }
 
 void watcherStart() {
+    if (lvgl_port_lock(1000)) {
+        lv_timer_create(face::render, 100, nullptr);
+        lvgl_port_unlock();
+    }
     outgoing = xQueueCreate(24, sizeof(Frame));
     if (!outgoing) return;
     xTaskCreate([](void*) {

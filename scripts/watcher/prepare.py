@@ -34,10 +34,11 @@ def prepare(source, out, host, key):
     # 定制测试槽必须保留另一槽原始小智，仍允许服务端配对与时间同步。
     replace(main / 'ota.h', 'bool HasNewVersion() { return has_new_version_; }',
             'bool HasNewVersion() { return false; }')
-    for filename in ('watcher.cc', 'touch.cc'):
+    for filename in ('watcher.cc', 'touch.cc', 'face.h'):
         shutil.copyfile(Path(__file__).with_name(filename), board / filename)
     replace(cpp, '#define TAG "sensecap_watcher"', '''#define TAG "sensecap_watcher"
 extern void watcherStart();
+extern void watcherVolume(int);
 extern void watcherPage(int);
 extern void watcherToggle();
 extern void watcherTouchStart();
@@ -45,6 +46,11 @@ extern bool watcherRotate(bool);
 extern bool watcherPress(bool);''')
     replace(cpp, 'void OnKnobRotate(bool clockwise) {', '''void OnKnobRotate(bool clockwise) {
         if (watcherRotate(clockwise)) { power_save_timer_->WakeUp(); return; }''')
+    replace(cpp, 'codec->SetOutputVolume(new_volume);',
+            'codec->SetOutputVolume(new_volume); watcherVolume(new_volume);')
+    display = main / 'display/lcd_display.cc'
+    replace(display, 'settings.GetString("theme", "light")', '"dark"')
+    display.write_text(display.read_text().replace('buffer(width_, 0xFFFF)', 'buffer(width_, 0)', 1))
     replace(cpp, 'app.ToggleChatState();', 'if (!watcherPress(false)) app.ToggleChatState();')
     anchor = 'iot_button_register_cb(btns, BUTTON_LONG_PRESS_START'
     replace(cpp, anchor, '''button_event_args_t triple{};
