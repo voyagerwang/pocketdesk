@@ -15,4 +15,32 @@
 
 看到 MAC OFFLINE 时，检查同一局域网内的 PocketDesk 是否运行、Mac 的地址是否仍与构建时一致。离线时原小智仍可使用。使用小智对话期间圆屏让给原界面。
 
+## 换一台电脑
+
+设备只认**一台**电脑：目标地址和配对密钥都在编译固件时写死，运行时改不了。换电脑有两条路。
+
+**换同网段的新电脑（要重刷固件）**
+
+1. 新电脑装好 PocketDesk 并运行一次，生成 `~/Library/Application Support/VoiceDeck/watcher.key`
+2. 把这台电脑的局域网 IP 记下来（`ipconfig getifaddr en0`）
+3. 用新 IP 和同一份密钥重新准备构建目录并刷入 ota_1：
+
+   ```
+   python3 scripts/watcher/prepare.py <小智源码> <构建目录> <新电脑IP>
+   python3 scripts/watcher/patch-touch.py <构建目录>
+   idf.py build
+   ```
+
+4. 备份旧密钥或直接换新的均可，但**两端必须一致**，否则握手失败
+
+**只想临时借用（不重刷）**
+
+不行。设备会一直连编译时那个 IP，连不上就停在 MAC OFFLINE，原小智照常可用。
+
+**注意**
+
+- 设备每 4 秒重连一次，连不上不会报错，只会一直离线
+- Mac 端同一时间只服务一台设备（最多接受 4 个连接，但只有第一个发握手的成为主控）
+- 换电脑后旧电脑上的 `watcher.key` 不会自动失效，设备已不再连它
+
 长按保留原机电源与恢复出厂逻辑，请勿用长按尝试录音。定制固件关闭自动升级，避免覆盖另一分区的原小智。构建与回退边界见 [Watcher 模块说明](../scripts/watcher/CLAUDE.md)。
